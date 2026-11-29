@@ -71,3 +71,4 @@ export * from "./financial-reporting";
 export * from "./catalog";
 export * from "./services";
 export * from "./service-custom-fields";
+export * from "./geography";

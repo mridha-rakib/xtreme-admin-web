@@ -12,6 +12,7 @@ import { conversationRepository } from "@/lib/mock/conversations";
 import { customerPriceRepository } from "@/lib/mock/customer-prices";
 import { customerRepository } from "@/lib/mock/customers";
 import { fxRateRepository } from "@/lib/mock/fx-rates";
+import { geographyRepository } from "@/lib/mock/geography";
 import { paymentRepository } from "@/lib/mock/payments";
 import { serviceCustomFieldRepository } from "@/lib/mock/service-custom-fields";
 import { serviceRepository } from "@/lib/mock/services";
@@ -65,6 +66,7 @@ export default function QAEnvironmentHub() {
     catalogRepository.resetDefaults();
     serviceRepository.resetDefaults();
     serviceCustomFieldRepository.resetDefaults();
+    geographyRepository.reset();
     setIsSimulatedFailure(false);
     setStatusMessage(
       "Customer, Booking, Payment, Trip, Concierge, Vendor, Asset, Availability, Pricing, Payables, FX, Catalog, Services, and Custom Field repositories reset to initial deterministic state",

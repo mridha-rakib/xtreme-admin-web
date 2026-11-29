@@ -130,3 +130,4 @@ export * from "./fx";
 export * from "./catalog";
 export * from "./service";
 export * from "./custom-field";
+export * from "./geography";

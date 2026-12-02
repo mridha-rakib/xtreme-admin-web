@@ -14,6 +14,7 @@ export default function ServicesListPage() {
   const { user } = useSession();
   const [services, setServices] = useState<CatalogService[]>([]);
   const [categories, setCategories] = useState<CatalogCategory[]>([]);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [templateFilter, setTemplateFilter] = useState<string>("ALL");
@@ -22,16 +23,27 @@ export default function ServicesListPage() {
 
   useEffect(() => {
     const loadData = () => {
-      setCategories(catalogRepository.listCategories());
-      const data = serviceRepository.listServices({
-        search: searchQuery.trim() || undefined,
-        categoryId: categoryFilter !== "ALL" ? categoryFilter : undefined,
-        template: templateFilter !== "ALL" ? (templateFilter as ServiceTemplate) : undefined,
-        bookingMode:
-          bookingModeFilter !== "ALL" ? (bookingModeFilter as ServiceBookingMode) : undefined,
-        active: statusFilter === "ALL" ? undefined : statusFilter === "ACTIVE",
-      });
-      setServices(data);
+      if (!user) {
+        setCategories([]);
+        setServices([]);
+        return;
+      }
+      try {
+        setCategories(catalogRepository.listCategories(user));
+        const data = serviceRepository.listServices(user, {
+          search: searchQuery.trim() || undefined,
+          categoryId: categoryFilter !== "ALL" ? categoryFilter : undefined,
+          template: templateFilter !== "ALL" ? (templateFilter as ServiceTemplate) : undefined,
+          bookingMode:
+            bookingModeFilter !== "ALL" ? (bookingModeFilter as ServiceBookingMode) : undefined,
+          active: statusFilter === "ALL" ? undefined : statusFilter === "ACTIVE",
+        });
+        setServices(data);
+        setAccessError(null);
+      } catch (err) {
+        setServices([]);
+        setAccessError(err instanceof Error ? err.message : "Access restricted.");
+      }
     };
 
     loadData();
@@ -41,14 +53,15 @@ export default function ServicesListPage() {
       unsubServices();
       unsubCats();
     };
-  }, [searchQuery, categoryFilter, templateFilter, bookingModeFilter, statusFilter]);
+  }, [user, searchQuery, categoryFilter, templateFilter, bookingModeFilter, statusFilter]);
 
   const handleToggleActive = (serviceId: string, currentActive: boolean) => {
     if (!user) return;
     try {
       serviceRepository.toggleServiceActive(user, serviceId, !currentActive);
+      setAccessError(null);
     } catch (err) {
-      console.error("Failed to toggle service active state:", err);
+      setAccessError(err instanceof Error ? err.message : "Action restricted.");
     }
   };
 
@@ -113,6 +126,15 @@ export default function ServicesListPage() {
 
         {/* Catalog Navigation Tabs */}
         <CatalogNavigationTabs />
+
+        {accessError && (
+          <div
+            role="alert"
+            className="mb-4 p-4 rounded-xl bg-[#FEECEC] border border-[#FCA5A5] text-sm text-[#991B1B]"
+          >
+            {accessError}
+          </div>
+        )}
 
         {/* UI-API-03 Notice */}
         <div className="mb-6 p-4 rounded-xl bg-[#EFF8FF] border border-[#B2DDFF] flex items-start gap-3">

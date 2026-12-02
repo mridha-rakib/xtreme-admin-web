@@ -35,12 +35,17 @@ export function CityForm({ initialData, isEdit = false }: CityFormProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    const list = geographyRepository.listCountries();
-    setCountries(list);
-    if (!countryId && list.length > 0) {
-      setCountryId(list[0].id);
+    if (!user) return;
+    try {
+      const list = geographyRepository.listCountries(user);
+      setCountries(list);
+      if (!countryId && list.length > 0) {
+        setCountryId(list[0].id);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Unable to load countries.");
     }
-  }, [countryId]);
+  }, [user, countryId]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();

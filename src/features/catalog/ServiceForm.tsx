@@ -53,12 +53,20 @@ export function ServiceForm({ initialData, isEdit = false }: ServiceFormProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    const cats = catalogRepository.listCategories();
-    setCategories(cats);
-    if (!categoryId && cats.length > 0) {
-      setCategoryId(cats[0].id);
+    if (!user) {
+      setCategories(catalogRepository.listPublicCategories());
+      return;
     }
-  }, [categoryId]);
+    try {
+      const cats = catalogRepository.listCategories(user);
+      setCategories(cats);
+      if (!categoryId && cats.length > 0) {
+        setCategoryId(cats[0].id);
+      }
+    } catch {
+      setCategories(catalogRepository.listPublicCategories());
+    }
+  }, [user, categoryId]);
 
   const handleNameChange = (val: string) => {
     setName(val);

@@ -43,7 +43,7 @@ describe("Batch 10 Services & Custom Fields Repositories", () => {
 
   describe("Service Repository (CC-CAT-02, CC-CAT-03, CC-CAT-04)", () => {
     it("lists seeded catalog services with execution templates and booking modes", () => {
-      const services = serviceRepository.listServices();
+      const services = serviceRepository.listServices(superAdminUser);
       expect(services.length).toBeGreaterThanOrEqual(6);
 
       const jetService = services.find((s) => s.id === "srv_aviation_01");
@@ -55,12 +55,20 @@ describe("Batch 10 Services & Custom Fields Repositories", () => {
       expect(jetService?.paymentMode).toBe("PREPAYMENT");
     });
 
+    it("rejects unauthenticated catalog service listing", () => {
+      expect(() => {
+        serviceRepository.listServices();
+      }).toThrow(UnauthorizedServiceAccessError);
+    });
+
     it("filters services by category, template, and active state", () => {
-      const airServices = serviceRepository.listServices({ template: "AIR_CHARTER" });
+      const airServices = serviceRepository.listServices(adminUser, { template: "AIR_CHARTER" });
       expect(airServices.length).toBeGreaterThanOrEqual(2);
       expect(airServices.every((s) => s.template === "AIR_CHARTER")).toBe(true);
 
-      const chauffeurServices = serviceRepository.listServices({ categoryId: "cat_chauffeur" });
+      const chauffeurServices = serviceRepository.listServices(adminUser, {
+        categoryId: "cat_chauffeur",
+      });
       expect(chauffeurServices.length).toBeGreaterThanOrEqual(1);
       expect(chauffeurServices[0].name).toBe("Executive Chauffeur Transfer");
     });
@@ -97,35 +105,59 @@ describe("Batch 10 Services & Custom Fields Repositories", () => {
       }).toThrow(ServiceValidationError);
     });
 
-    it("allows administrators to update service details and increments version", () => {
+    it("enforces ALIGN-03 role-dependent field guard on updateService and allows Super Admin full config", () => {
       const target = serviceRepository.getServiceById("srv_chauffeur_01");
       expect(target).toBeDefined();
       if (!target) return;
 
-      const updated = serviceRepository.updateService(adminUser, {
+      // Standard Admin cannot alter name/category/availability (only bookingMode)
+      expect(() => {
+        serviceRepository.updateService(adminUser, {
+          serviceId: target.id,
+          name: "Executive Chauffeur & VIP Armored Transfer",
+          expectedVersion: target.version,
+        });
+      }).toThrow(UnauthorizedServiceAccessError);
+
+      // Standard Admin CAN alter bookingMode
+      const adminUpdated = serviceRepository.updateService(adminUser, {
         serviceId: target.id,
-        name: "Executive Chauffeur & VIP Armored Transfer",
         bookingMode: "MANUAL_APPROVAL",
         expectedVersion: target.version,
       });
+      expect(adminUpdated.version).toBe(target.version + 1);
+      expect(adminUpdated.bookingMode).toBe("MANUAL_APPROVAL");
 
-      expect(updated.version).toBe(target.version + 1);
-      expect(updated.name).toBe("Executive Chauffeur & VIP Armored Transfer");
-      expect(updated.bookingMode).toBe("MANUAL_APPROVAL");
+      // Super Admin can perform full configuration updates
+      const superUpdated = serviceRepository.updateService(superAdminUser, {
+        serviceId: target.id,
+        name: "Executive Chauffeur & VIP Armored Transfer",
+        bookingMode: "INSTANT_CONFIRMATION",
+        expectedVersion: adminUpdated.version,
+      });
+      expect(superUpdated.version).toBe(adminUpdated.version + 1);
+      expect(superUpdated.name).toBe("Executive Chauffeur & VIP Armored Transfer");
     });
 
-    it("rejects updates with stale version conflict", () => {
+    it("rejects updates with stale version conflict or missing version", () => {
       const target = serviceRepository.getServiceById("srv_chauffeur_01");
       expect(target).toBeDefined();
       if (!target) return;
 
       expect(() => {
-        serviceRepository.updateService(adminUser, {
+        serviceRepository.updateService(superAdminUser, {
           serviceId: target.id,
           name: "Conflict Attempt",
           expectedVersion: 999, // Stale
         });
       }).toThrow(StaleServiceVersionConflictError);
+
+      expect(() => {
+        serviceRepository.updateService(superAdminUser, {
+          serviceId: target.id,
+          name: "Missing Version Attempt",
+        });
+      }).toThrow(ServiceValidationError);
     });
 
     it("strictly blocks vendor personas from modifying or toggling catalog services", () => {
@@ -148,26 +180,40 @@ describe("Batch 10 Services & Custom Fields Repositories", () => {
 
   describe("Service Custom Field Repository (CC-CAT-05, CC-CAT-06)", () => {
     it("lists seeded custom fields scoped to parent service", () => {
-      const jetFields = serviceCustomFieldRepository.listFieldsByService("srv_aviation_01");
+      const jetFields = serviceCustomFieldRepository.listFieldsByService(
+        superAdminUser,
+        "srv_aviation_01",
+      );
       expect(jetFields.length).toBe(4);
       expect(jetFields.some((f) => f.fieldKey === "pax_count")).toBe(true);
       expect(jetFields.some((f) => f.fieldKey === "special_catering")).toBe(true);
 
-      const chauffeurFields = serviceCustomFieldRepository.listFieldsByService("srv_chauffeur_01");
+      const chauffeurFields = serviceCustomFieldRepository.listFieldsByService(
+        superAdminUser,
+        "srv_chauffeur_01",
+      );
       expect(chauffeurFields.length).toBe(2);
       expect(chauffeurFields.some((f) => f.fieldKey === "flight_number")).toBe(true);
     });
 
     it("filters custom fields by usage and data type", () => {
-      const bookingFields = serviceCustomFieldRepository.listFieldsByService("srv_aviation_01", {
-        usage: "BOOKING_FORM",
-      });
+      const bookingFields = serviceCustomFieldRepository.listFieldsByService(
+        superAdminUser,
+        "srv_aviation_01",
+        {
+          usage: "BOOKING_FORM",
+        },
+      );
       expect(bookingFields.length).toBe(3);
       expect(bookingFields.every((f) => f.usage === "BOOKING_FORM")).toBe(true);
 
-      const opsFields = serviceCustomFieldRepository.listFieldsByService("srv_aviation_01", {
-        usage: "INTERNAL_OPS",
-      });
+      const opsFields = serviceCustomFieldRepository.listFieldsByService(
+        superAdminUser,
+        "srv_aviation_01",
+        {
+          usage: "INTERNAL_OPS",
+        },
+      );
       expect(opsFields.length).toBe(1);
       expect(opsFields[0].fieldKey).toBe("tail_registration_ops");
     });
@@ -222,12 +268,35 @@ describe("Batch 10 Services & Custom Fields Repositories", () => {
       }).toThrow(CustomFieldValidationError);
     });
 
-    it("allows administrators to update custom fields and increments version", () => {
+    it("enforces catalog.manage_fields and allows Super Admin or granted Admin to update custom fields", () => {
       const target = serviceCustomFieldRepository.getFieldById("cf_pax_count");
       expect(target).toBeDefined();
       if (!target) return;
 
-      const updated = serviceCustomFieldRepository.updateField(adminUser, {
+      // Standard Admin without catalog.manage_fields override is denied
+      expect(() => {
+        serviceCustomFieldRepository.updateField(adminUser, {
+          fieldId: target.id,
+          label: "Blocked Attempt",
+          expectedVersion: target.version,
+        });
+      }).toThrow(UnauthorizedCustomFieldAccessError);
+
+      // Historical fieldKey and dataType remain immutable even for Super Admin
+      expect(() => {
+        serviceCustomFieldRepository.updateField(superAdminUser, {
+          fieldId: target.id,
+          fieldKey: "mutated_key",
+          expectedVersion: target.version,
+        });
+      }).toThrow(CustomFieldValidationError);
+
+      // Admin with explicit ALLOW override succeeds
+      const grantedAdmin: CommandCenterUser = {
+        ...adminUser,
+        permissionOverrides: [{ permission: "catalog.manage_fields", effect: "ALLOW" }],
+      };
+      const updated = serviceCustomFieldRepository.updateField(grantedAdmin, {
         fieldId: target.id,
         label: "Total Passenger Headcount",
         placeholder: "e.g. 5 passengers",
@@ -252,13 +321,20 @@ describe("Batch 10 Services & Custom Fields Repositories", () => {
       expect(deactivated.active).toBe(false);
 
       // Verify that active-only filtering excludes it
-      const activeOnly = serviceCustomFieldRepository.listFieldsByService("srv_aviation_01", {
-        active: true,
-      });
+      const activeOnly = serviceCustomFieldRepository.listFieldsByService(
+        superAdminUser,
+        "srv_aviation_01",
+        {
+          active: true,
+        },
+      );
       expect(activeOnly.some((f) => f.id === target.id)).toBe(false);
 
       // But unfiltered query still retains it (preservation guarantee)
-      const allFields = serviceCustomFieldRepository.listFieldsByService("srv_aviation_01");
+      const allFields = serviceCustomFieldRepository.listFieldsByService(
+        superAdminUser,
+        "srv_aviation_01",
+      );
       expect(allFields.some((f) => f.id === target.id)).toBe(true);
     });
 

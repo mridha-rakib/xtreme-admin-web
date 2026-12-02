@@ -1,4 +1,7 @@
 import { customerRepository } from "@/lib/mock/customers";
+import { geographyRepository } from "@/lib/mock/geography";
+import { serviceCustomFieldRepository } from "@/lib/mock/service-custom-fields";
+import { serviceRepository } from "@/lib/mock/services";
 import {
   type AssetAllocationData,
   type AuthorizedActor,
@@ -12,6 +15,13 @@ import {
   type ResolveChangeRequestParams,
   hasCommandCenterPermission,
 } from "@/types";
+
+export class BookingValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BookingValidationError";
+  }
+}
 
 export class StaleVersionConflictError extends Error {
   currentVersion: number;
@@ -244,18 +254,143 @@ const INITIAL_CHANGE_REQUESTS: BookingChangeRequest[] = [
   },
 ];
 
-export function getVendorIdForBooking(booking: Booking): string {
+export interface VendorServiceOffering {
+  id: string;
+  serviceId: string;
+  serviceName: string;
+  serviceCategory: Booking["serviceCategory"];
+  vendorId: string;
+  name: string;
+  priceAmount: number;
+  currency: string;
+  active: boolean;
+}
+
+export const VENDOR_SERVICE_REGISTRY: VendorServiceOffering[] = [
+  {
+    id: "vs_sedan_pickup",
+    serviceId: "srv_airport",
+    serviceName: "Airport Transfer · JFK",
+    serviceCategory: "chauffeur",
+    vendorId: "vnd_005",
+    name: "Executive Sedan Pickup",
+    priceAmount: 185,
+    currency: "USD",
+    active: true,
+  },
+  {
+    id: "vs_french_dinner",
+    serviceId: "srv_chef",
+    serviceName: "Private Chef · Hamptons",
+    serviceCategory: "dining",
+    vendorId: "vnd_riviera_02",
+    name: "French Haute Cuisine Dinner",
+    priceAmount: 650,
+    currency: "USD",
+    active: true,
+  },
+  {
+    id: "vs_sunset_cruise",
+    serviceId: "srv_yacht",
+    serviceName: "Yacht Charter · Hudson",
+    serviceCategory: "yacht",
+    vendorId: "vnd_azure_01",
+    name: "Hudson River Sunset Cruise",
+    priceAmount: 2400,
+    currency: "USD",
+    active: true,
+  },
+  {
+    id: "vs_chef_table",
+    serviceId: "srv_dining",
+    serviceName: "Fine Dining · Manhattan",
+    serviceCategory: "dining",
+    vendorId: "vnd_riviera_02",
+    name: "Chef's Table VIP Reservation",
+    priceAmount: 340,
+    currency: "USD",
+    active: true,
+  },
+  {
+    id: "vs_tarmac_escort",
+    serviceId: "srv_vip_meet",
+    serviceName: "VIP Airport Meet & Greet",
+    serviceCategory: "aviation",
+    vendorId: "vnd_aerojet_99",
+    name: "Tarmac Escort & Fast Track",
+    priceAmount: 450,
+    currency: "USD",
+    active: true,
+  },
+  {
+    id: "vs_aerojet_heavy",
+    serviceId: "srv_aviation_01",
+    serviceName: "Private Jet Charter · Europe",
+    serviceCategory: "aviation",
+    vendorId: "vnd_aerojet_99",
+    name: "Super-Midsize European Jet Charter",
+    priceAmount: 14500,
+    currency: "EUR",
+    active: true,
+  },
+  {
+    id: "vs_alps_heli",
+    serviceId: "srv_heli_01",
+    serviceName: "Alpine Helicopter Transfer",
+    serviceCategory: "aviation",
+    vendorId: "vnd_alps_02",
+    name: "Twin-Engine Alpine Helicopter Shuttle",
+    priceAmount: 3200,
+    currency: "EUR",
+    active: true,
+  },
+  {
+    id: "vs_monaco_sedan",
+    serviceId: "srv_chauffeur_01",
+    serviceName: "Executive Chauffeur Transfer",
+    serviceCategory: "chauffeur",
+    vendorId: "vnd_005",
+    name: "Maybach S-Class Chauffeur Service",
+    priceAmount: 320,
+    currency: "EUR",
+    active: true,
+  },
+  {
+    id: "vs_azure_predator",
+    serviceId: "srv_yacht_01",
+    serviceName: "French Riviera Yacht Charter",
+    serviceCategory: "yacht",
+    vendorId: "vnd_azure_01",
+    name: "Sunseeker Predator Day Charter",
+    priceAmount: 9800,
+    currency: "EUR",
+    active: true,
+  },
+];
+
+export function resolveVendorServiceOffering(
+  vendorServiceId: string,
+): VendorServiceOffering | undefined {
+  return VENDOR_SERVICE_REGISTRY.find(
+    (entry) => entry.id.toLowerCase() === vendorServiceId.trim().toLowerCase(),
+  );
+}
+
+/**
+ * Authoritative booking->vendor resolution without substring heuristics or arbitrary default fallbacks.
+ * Returns undefined if vendor ownership cannot be verified cleanly.
+ */
+export function getVendorIdForBooking(booking: Booking): string | undefined {
+  if (booking.vendorId) return booking.vendorId;
   if (booking.dynamicFields?.vendorId) return booking.dynamicFields.vendorId;
   if (booking.allocation?.vendorId) return booking.allocation.vendorId;
-  if (booking.dynamicFields?.allocatedAssetVendorId)
+  if (booking.dynamicFields?.allocatedAssetVendorId) {
     return booking.dynamicFields.allocatedAssetVendorId;
-  const vs = (booking.vendorServiceId || "").toLowerCase();
-  if (vs.includes("aerojet") || vs.includes("tarmac")) return "vnd_aerojet_99";
-  if (vs.includes("azure") || vs.includes("cruise") || vs.includes("yacht")) return "vnd_azure_01";
-  if (vs.includes("sedan") || vs.includes("monaco") || vs.includes("chauffeur")) return "vnd_005";
-  if (vs.includes("dinner") || vs.includes("chef") || vs.includes("villa")) return "vnd_riviera_02";
-  if (vs.includes("alps") || vs.includes("heli") || vs.includes("ski")) return "vnd_alps_02";
-  return "vnd_aerojet_99";
+  }
+  const offering = booking.vendorServiceId
+    ? resolveVendorServiceOffering(booking.vendorServiceId)
+    : undefined;
+  return offering?.vendorId;
 }
 
 export class BookingRepository {
@@ -347,11 +482,68 @@ export class BookingRepository {
 
   public createBooking(params: CreateBookingParams): Booking {
     const customer = customerRepository.getCustomerById(params.customerId);
-    const customerName = customer
-      ? `${customer.firstName} ${customer.lastName}`
-      : "Valued Customer";
-    const customerEmail = customer?.email || "customer@example.com";
-    const customerLocation = customer?.location || "New York";
+    if (!customer) {
+      throw new BookingValidationError(
+        `Customer "${params.customerId}" does not exist in the authoritative directory.`,
+      );
+    }
+
+    if (!params.serviceId || !params.serviceId.trim()) {
+      throw new BookingValidationError("Service ID is required.");
+    }
+
+    if (!params.vendorServiceId || !params.vendorServiceId.trim()) {
+      throw new BookingValidationError("Vendor service offering ID is required.");
+    }
+
+    const offering = resolveVendorServiceOffering(params.vendorServiceId);
+    if (!offering || !offering.active) {
+      throw new BookingValidationError(
+        `Vendor service offering "${params.vendorServiceId}" is unknown or inactive.`,
+      );
+    }
+
+    if (offering.serviceId !== params.serviceId) {
+      throw new BookingValidationError(
+        `Vendor service offering "${offering.id}" belongs to service "${offering.serviceId}", not "${params.serviceId}".`,
+      );
+    }
+
+    const catalogService = serviceRepository.getServiceById(params.serviceId);
+    if (catalogService && !catalogService.active) {
+      throw new BookingValidationError(`Catalog service "${catalogService.name}" is inactive.`);
+    }
+
+    if (!params.destination || !params.destination.trim()) {
+      throw new BookingValidationError("Destination is required.");
+    }
+
+    if (params.destinationId) {
+      const dest = geographyRepository.getActiveDestinationById(params.destinationId);
+      if (!dest) {
+        throw new BookingValidationError(
+          `Destination "${params.destinationId}" is not found or is inactive.`,
+        );
+      }
+    }
+
+    if (!params.schedule || Number.isNaN(Date.parse(params.schedule))) {
+      throw new BookingValidationError("A valid booking schedule date/time is required.");
+    }
+
+    // Validate required custom fields when configured on the service
+    const requiredBookingFields = serviceCustomFieldRepository
+      .listPublicFieldsByService(params.serviceId, { usage: "BOOKING_FORM" })
+      .filter((f) => f.required);
+
+    for (const reqField of requiredBookingFields) {
+      const provided = params.dynamicFields?.[reqField.fieldKey];
+      if (provided === undefined || String(provided).trim() === "") {
+        throw new BookingValidationError(
+          `Required booking field "${reqField.label}" (${reqField.fieldKey}) is missing.`,
+        );
+      }
+    }
 
     const seqStr = String(this.nextSequence++).padStart(3, "0");
     const today = new Date();
@@ -360,27 +552,8 @@ export class BookingRepository {
     const dd = String(today.getDate()).padStart(2, "0");
     const reference = `XC-${yy}${mm}${dd}-${seqStr}`;
 
-    let serviceCategory: Booking["serviceCategory"] = "chauffeur";
-    let serviceName = "Airport Transfer · JFK";
-    let vendorServiceName = "Executive Sedan Pickup";
-    let priceAmount = 185;
-
-    if (params.serviceId === "srv_chef") {
-      serviceCategory = "dining";
-      serviceName = "Private Chef · Hamptons";
-      vendorServiceName = "French Haute Cuisine Dinner";
-      priceAmount = 650;
-    } else if (params.serviceId === "srv_yacht") {
-      serviceCategory = "yacht";
-      serviceName = "Yacht Charter · Hudson";
-      vendorServiceName = "Hudson River Sunset Cruise";
-      priceAmount = 2400;
-    } else if (params.serviceId === "srv_dining") {
-      serviceCategory = "dining";
-      serviceName = "Fine Dining · Manhattan";
-      vendorServiceName = "Chef's Table VIP Reservation";
-      priceAmount = 340;
-    }
+    const bookingCurrency = params.currency || offering.currency;
+    const priceAmount = offering.priceAmount;
 
     const newBooking: Booking = {
       id: `bkg_${seqStr}`,
@@ -392,23 +565,30 @@ export class BookingRepository {
       changeRequestStatus: "NONE",
       assignmentStatus: "UNASSIGNED",
       bookingMode: "CONCIERGE_ASSISTED",
-      customerId: params.customerId,
-      customerName,
-      customerEmail,
-      customerLocation,
-      serviceId: params.serviceId,
-      serviceName,
-      serviceCategory,
-      vendorServiceId: params.vendorServiceId,
-      vendorServiceName,
+      customerId: customer.id,
+      customerName: `${customer.firstName} ${customer.lastName}`,
+      customerEmail: customer.email,
+      customerLocation: customer.location,
+      serviceId: offering.serviceId,
+      serviceName: catalogService?.name || offering.serviceName,
+      serviceCategory: offering.serviceCategory,
+      vendorId: offering.vendorId,
+      vendorServiceId: offering.id,
+      vendorServiceName: offering.name,
       tripId: params.tripId,
-      destination: params.destination || "JFK Airport → Manhattan",
+      destination: params.destination.trim(),
       schedule: params.schedule,
-      scheduleDisplay: "Nov 25, 2026 · 10:00 EST",
+      scheduleDisplay: new Date(params.schedule).toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
       priceAmount,
-      currency: params.currency || "USD",
-      paymentSummaryDisplay: `${params.currency || "USD"} ${priceAmount} · Payment due`,
-      dynamicFields: params.dynamicFields || { passengers: "2 passengers", luggage: "2 suitcases" },
+      currency: bookingCurrency,
+      paymentSummaryDisplay: `${bookingCurrency} ${priceAmount.toLocaleString()} · Payment due`,
+      dynamicFields: { ...(params.dynamicFields || {}), vendorId: offering.vendorId },
       customerNotes: params.customerNotes,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -416,7 +596,7 @@ export class BookingRepository {
 
     this.bookings.unshift(newBooking);
     this.notify();
-    return newBooking;
+    return structuredClone(newBooking);
   }
 
   public confirmBooking(id: string, expectedVersion: number): Booking {
@@ -648,7 +828,7 @@ export class BookingRepository {
           "Vendor actor has no associated vendor organization membership.",
         );
       }
-      if (bookingVendorId.toLowerCase() !== actor.vendorId.toLowerCase()) {
+      if (!bookingVendorId || bookingVendorId.toLowerCase() !== actor.vendorId.toLowerCase()) {
         throw new UnauthorizedBookingAccessError(
           "Unauthorized: Vendor actor cannot allocate assets to bookings of other vendor organizations.",
         );
@@ -713,7 +893,7 @@ export class BookingRepository {
       allocatedAssetId: assetAllocationData.assetId,
       allocatedAssetCode: assetAllocationData.assetCode,
       allocatedAssetName: assetAllocationData.assetName,
-      allocatedAssetVendorId: assetAllocationData.vendorId || bookingVendorId,
+      allocatedAssetVendorId: assetAllocationData.vendorId || bookingVendorId || "",
       allocatedStartsAt: assetAllocationData.allocatedStartsAt,
       allocatedEndsAt: assetAllocationData.allocatedEndsAt,
       allocatedCapacity: String(assetAllocationData.requestedCapacity || 1),

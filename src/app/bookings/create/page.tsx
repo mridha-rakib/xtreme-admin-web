@@ -15,7 +15,7 @@ export default function CreateBookingOnBehalfPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState("cus_001");
   const [selectedServiceId, setSelectedServiceId] = useState("srv_airport");
-  const [vendorService, setVendorService] = useState("Executive Sedan Pickup");
+  const [vendorService, setVendorService] = useState("vs_sedan_pickup");
   const [tripId, setTripId] = useState("TRIP-261124-04");
   const [destination, setDestination] = useState("JFK Airport → Manhattan");
   const [schedule, setSchedule] = useState("2026-11-25T10:00");
@@ -33,19 +33,19 @@ export default function CreateBookingOnBehalfPage() {
   const handleServiceChange = (serviceId: string) => {
     setSelectedServiceId(serviceId);
     if (serviceId === "srv_airport") {
-      setVendorService("Executive Sedan Pickup");
+      setVendorService("vs_sedan_pickup");
       setDestination("JFK Airport → Manhattan");
       setDynamicDetails("2 passengers · 2 suitcases");
     } else if (serviceId === "srv_chef") {
-      setVendorService("French Haute Cuisine Dinner");
+      setVendorService("vs_french_dinner");
       setDestination("Meadow Lane Estate, Southampton");
       setDynamicDetails("4 guests · 5 course tasting");
     } else if (serviceId === "srv_yacht") {
-      setVendorService("Hudson River Sunset Cruise");
+      setVendorService("vs_sunset_cruise");
       setDestination("Chelsea Piers Pier 59");
       setDynamicDetails("4 hours · 6 guests");
     } else if (serviceId === "srv_dining") {
-      setVendorService("Chef's Table VIP Reservation");
+      setVendorService("vs_chef_table");
       setDestination("Le Bernardin, Midtown");
       setDynamicDetails("2 guests · Window seating");
     }
@@ -222,13 +222,23 @@ export default function CreateBookingOnBehalfPage() {
                     Vendor service
                   </label>
                 </div>
-                <input
+                <select
                   id="vendor-service-input"
-                  type="text"
                   value={vendorService}
                   onChange={(e) => setVendorService(e.target.value)}
-                  className="w-full h-[40px] px-[12px] bg-transparent text-[14px] text-[#0B0C0E] focus:outline-none"
-                />
+                  className="w-full h-[40px] px-[12px] bg-transparent text-[14px] text-[#0B0C0E] focus:outline-none cursor-pointer"
+                >
+                  <option value="vs_sedan_pickup">Executive Sedan Pickup (vs_sedan_pickup)</option>
+                  <option value="vs_french_dinner">
+                    French Haute Cuisine Dinner (vs_french_dinner)
+                  </option>
+                  <option value="vs_sunset_cruise">
+                    Hudson River Sunset Cruise (vs_sunset_cruise)
+                  </option>
+                  <option value="vs_chef_table">
+                    Chef&apos;s Table VIP Reservation (vs_chef_table)
+                  </option>
+                </select>
               </div>
 
               {/* Field 4: Trip Context */}

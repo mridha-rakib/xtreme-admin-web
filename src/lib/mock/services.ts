@@ -1,12 +1,44 @@
 import { catalogRepository } from "@/lib/mock/catalog";
+import { hasEffectivePermission } from "@/lib/permissions/effective-permissions";
 import type {
   AuthorizedActor,
+  AvailabilityModel,
   CatalogService,
   CreateServiceInput,
+  PaymentMode,
+  ServiceBookingMode,
   ServiceFilterOptions,
+  ServiceTemplate,
   UpdateServiceInput,
 } from "@/types";
-import { hasCommandCenterPermission } from "@/types";
+
+export const APPROVED_SERVICE_TEMPLATES: readonly ServiceTemplate[] = [
+  "AIR_CHARTER",
+  "YACHT_CHARTER",
+  "CHAUFFEUR_TRANSFER",
+  "FINE_DINING",
+  "SECURITY_DETAIL",
+  "CUSTOM",
+];
+
+export const APPROVED_BOOKING_MODES: readonly ServiceBookingMode[] = [
+  "INSTANT_CONFIRMATION",
+  "QUOTE_REQUIRED",
+  "MANUAL_APPROVAL",
+];
+
+export const APPROVED_AVAILABILITY_MODELS: readonly AvailabilityModel[] = [
+  "SCHEDULED_SLOTS",
+  "DURATION_BASED",
+  "PER_DIEM",
+  "ON_DEMAND",
+];
+
+export const APPROVED_PAYMENT_MODES: readonly PaymentMode[] = [
+  "PREPAYMENT",
+  "DEPOSIT_AND_BALANCE",
+  "INVOICE_AFTER_COMPLETION",
+];
 
 export class ServiceValidationError extends Error {
   constructor(message: string) {
@@ -194,23 +226,107 @@ export class ServiceRepository {
     }
   }
 
-  private checkMutationPermission(actor: AuthorizedActor | null | undefined): AuthorizedActor {
-    if (!actor || !actor.role) {
-      throw new UnauthorizedServiceAccessError("Authentication required: Actor context missing.");
-    }
-    if (
-      !hasCommandCenterPermission(actor.role, "manage:assets") &&
-      actor.role !== "SUPER_ADMIN" &&
-      actor.role !== "ADMIN"
-    ) {
+  private checkMutationPermission(
+    actor: AuthorizedActor | null | undefined,
+    requireSuperAdmin = false,
+  ): AuthorizedActor {
+    if (!actor || !actor.role || actor.status === "SUSPENDED") {
       throw new UnauthorizedServiceAccessError(
-        `Role "${actor.role}" is not authorized to create or modify catalog services. Administrative authority or "manage:assets" required.`,
+        "Authentication required: Active actor context missing.",
+      );
+    }
+    if (!hasEffectivePermission(actor, "catalog.manage")) {
+      throw new UnauthorizedServiceAccessError(
+        `Role "${actor.role}" is not authorized to create or modify catalog services. Canonical permission "catalog.manage" required.`,
+      );
+    }
+    if (requireSuperAdmin && actor.role !== "SUPER_ADMIN") {
+      throw new UnauthorizedServiceAccessError(
+        `Role "${actor.role}" cannot perform full catalog configuration. Super Admin authority is required.`,
       );
     }
     return actor;
   }
 
-  public listServices(filters?: ServiceFilterOptions): CatalogService[] {
+  /**
+   * Public/active-only service reference projection for authenticated operational workflows.
+   */
+  public listPublicServices(filters?: ServiceFilterOptions): CatalogService[] {
+    return this.services
+      .filter((s) => {
+        if (!s.active) return false;
+        if (filters?.categoryId && filters.categoryId !== "ALL") {
+          if (s.categoryId !== filters.categoryId) return false;
+        }
+        if (filters?.template && filters.template !== "ALL") {
+          if (s.template !== filters.template) return false;
+        }
+        if (filters?.bookingMode && filters.bookingMode !== "ALL") {
+          if (s.bookingMode !== filters.bookingMode) return false;
+        }
+        if (filters?.search?.trim()) {
+          const q = filters.search.toLowerCase().trim();
+          const matchName = s.name.toLowerCase().includes(q);
+          const matchSlug = s.slug.toLowerCase().includes(q);
+          const matchCategory = s.categoryName.toLowerCase().includes(q);
+          const matchEn = s.localizedDescriptions?.en?.toLowerCase().includes(q) || false;
+          const matchFr = s.localizedDescriptions?.fr?.toLowerCase().includes(q) || false;
+          if (!matchName && !matchSlug && !matchCategory && !matchEn && !matchFr) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (filters?.sort === "category") {
+          return a.categoryName.localeCompare(b.categoryName);
+        }
+        if (filters?.sort === "updated") {
+          return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+        }
+        return a.name.localeCompare(b.name);
+      })
+      .map((s) => structuredClone(s));
+  }
+
+  /**
+   * Internal identifier lookup for custom-field count synchronization without exposing config.
+   */
+  public getAllServiceIds(): string[] {
+    return this.services.map((s) => s.id);
+  }
+
+  public listServices(
+    actorOrFilters?: AuthorizedActor | ServiceFilterOptions | null,
+    maybeFilters?: ServiceFilterOptions,
+  ): CatalogService[] {
+    let actor: AuthorizedActor | null | undefined;
+    let filters: ServiceFilterOptions | undefined;
+
+    if (actorOrFilters && typeof actorOrFilters === "object" && "role" in actorOrFilters) {
+      actor = actorOrFilters as AuthorizedActor;
+      filters = maybeFilters;
+    } else {
+      filters = actorOrFilters as ServiceFilterOptions | undefined;
+    }
+
+    if (!actor || !actor.role || actor.status === "SUSPENDED") {
+      throw new UnauthorizedServiceAccessError(
+        "Authentication required: Active actor context required to list catalog services.",
+      );
+    }
+
+    if (actor.role === "VENDOR" || actor.role === "CONCIERGE") {
+      return this.listPublicServices(filters);
+    }
+
+    if (
+      !hasEffectivePermission(actor, "catalog.view") &&
+      !hasEffectivePermission(actor, "catalog.manage")
+    ) {
+      throw new UnauthorizedServiceAccessError(
+        `Role "${actor.role}" lacks catalog view/manage permission to inspect full service configuration.`,
+      );
+    }
+
     return this.services
       .filter((s) => {
         if (filters?.categoryId && filters.categoryId !== "ALL") {
@@ -259,7 +375,7 @@ export class ServiceRepository {
     actor: AuthorizedActor | null | undefined,
     input: CreateServiceInput,
   ): CatalogService {
-    this.checkMutationPermission(actor);
+    this.checkMutationPermission(actor, true);
 
     if (!input.name || !input.name.trim()) {
       throw new ServiceValidationError("Service name is required.");
@@ -267,6 +383,21 @@ export class ServiceRepository {
 
     if (!input.categoryId || !input.categoryId.trim()) {
       throw new ServiceValidationError("Category is required.");
+    }
+
+    if (!APPROVED_SERVICE_TEMPLATES.includes(input.template)) {
+      throw new ServiceValidationError(`Unapproved service template: "${input.template}".`);
+    }
+    if (!APPROVED_BOOKING_MODES.includes(input.bookingMode)) {
+      throw new ServiceValidationError(`Unapproved booking mode: "${input.bookingMode}".`);
+    }
+    if (!APPROVED_AVAILABILITY_MODELS.includes(input.availabilityModel)) {
+      throw new ServiceValidationError(
+        `Unapproved availability model: "${input.availabilityModel}".`,
+      );
+    }
+    if (!APPROVED_PAYMENT_MODES.includes(input.paymentMode)) {
+      throw new ServiceValidationError(`Unapproved payment mode: "${input.paymentMode}".`);
     }
 
     const category = catalogRepository.getCategoryById(input.categoryId);
@@ -283,6 +414,10 @@ export class ServiceRepository {
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/(^-|-$)/g, "")
     ).toLowerCase();
+
+    if (!slug) {
+      throw new ServiceValidationError("Valid service slug is required.");
+    }
 
     if (this.services.some((s) => s.slug === slug)) {
       throw new ServiceValidationError(`Service with slug "${slug}" already exists.`);
@@ -320,7 +455,7 @@ export class ServiceRepository {
     actor: AuthorizedActor | null | undefined,
     input: UpdateServiceInput,
   ): CatalogService {
-    this.checkMutationPermission(actor);
+    const authorizedActor = this.checkMutationPermission(actor, false);
 
     const index = this.services.findIndex((s) => s.id === input.serviceId);
     if (index === -1) {
@@ -329,9 +464,69 @@ export class ServiceRepository {
 
     const currentService = this.services[index];
 
+    if (
+      input.expectedVersion === undefined ||
+      input.expectedVersion === null ||
+      !Number.isInteger(input.expectedVersion)
+    ) {
+      throw new ServiceValidationError(
+        "Authoritative expectedVersion is required to update a catalog service.",
+      );
+    }
+
     // Optimistic concurrency control
-    if (input.expectedVersion !== undefined && currentService.version !== input.expectedVersion) {
+    if (currentService.version !== input.expectedVersion) {
       throw new StaleServiceVersionConflictError(input.expectedVersion, currentService.version);
+    }
+
+    // ALIGN-03 role-dependent field guard:
+    // Non-SUPER_ADMIN callers (e.g. ADMIN with catalog.manage) may ONLY alter bookingMode.
+    if (authorizedActor.role !== "SUPER_ADMIN") {
+      const forbiddenNonBookingModeChanges: string[] = [];
+      if (input.name !== undefined && input.name.trim() !== currentService.name) {
+        forbiddenNonBookingModeChanges.push("name");
+      }
+      if (input.categoryId !== undefined && input.categoryId !== currentService.categoryId) {
+        forbiddenNonBookingModeChanges.push("categoryId");
+      }
+      if (input.slug !== undefined && input.slug.toLowerCase().trim() !== currentService.slug) {
+        forbiddenNonBookingModeChanges.push("slug");
+      }
+      if (input.template !== undefined && input.template !== currentService.template) {
+        forbiddenNonBookingModeChanges.push("template");
+      }
+      if (
+        input.availabilityModel !== undefined &&
+        input.availabilityModel !== currentService.availabilityModel
+      ) {
+        forbiddenNonBookingModeChanges.push("availabilityModel");
+      }
+      if (input.paymentMode !== undefined && input.paymentMode !== currentService.paymentMode) {
+        forbiddenNonBookingModeChanges.push("paymentMode");
+      }
+      if (
+        input.description !== undefined &&
+        (input.description.trim() || undefined) !== currentService.description
+      ) {
+        forbiddenNonBookingModeChanges.push("description");
+      }
+      if (
+        input.localizedDescriptions !== undefined &&
+        ((input.localizedDescriptions.en?.trim() || currentService.name) !==
+          currentService.localizedDescriptions.en ||
+          (input.localizedDescriptions.fr?.trim() || currentService.name) !==
+            currentService.localizedDescriptions.fr)
+      ) {
+        forbiddenNonBookingModeChanges.push("localizedDescriptions");
+      }
+      if (input.active !== undefined && input.active !== currentService.active) {
+        forbiddenNonBookingModeChanges.push("active");
+      }
+      if (forbiddenNonBookingModeChanges.length > 0) {
+        throw new UnauthorizedServiceAccessError(
+          `ALIGN-03 field guard: Role "${authorizedActor.role}" may only modify bookingMode. Forbidden fields: ${forbiddenNonBookingModeChanges.join(", ")}.`,
+        );
+      }
     }
 
     const candidate: CatalogService = structuredClone(currentService);
@@ -363,11 +558,32 @@ export class ServiceRepository {
       candidate.slug = slug;
     }
 
-    if (input.template !== undefined) candidate.template = input.template;
-    if (input.bookingMode !== undefined) candidate.bookingMode = input.bookingMode;
-    if (input.availabilityModel !== undefined)
+    if (input.template !== undefined) {
+      if (!APPROVED_SERVICE_TEMPLATES.includes(input.template)) {
+        throw new ServiceValidationError(`Unapproved service template: "${input.template}".`);
+      }
+      candidate.template = input.template;
+    }
+    if (input.bookingMode !== undefined) {
+      if (!APPROVED_BOOKING_MODES.includes(input.bookingMode)) {
+        throw new ServiceValidationError(`Unapproved booking mode: "${input.bookingMode}".`);
+      }
+      candidate.bookingMode = input.bookingMode;
+    }
+    if (input.availabilityModel !== undefined) {
+      if (!APPROVED_AVAILABILITY_MODELS.includes(input.availabilityModel)) {
+        throw new ServiceValidationError(
+          `Unapproved availability model: "${input.availabilityModel}".`,
+        );
+      }
       candidate.availabilityModel = input.availabilityModel;
-    if (input.paymentMode !== undefined) candidate.paymentMode = input.paymentMode;
+    }
+    if (input.paymentMode !== undefined) {
+      if (!APPROVED_PAYMENT_MODES.includes(input.paymentMode)) {
+        throw new ServiceValidationError(`Unapproved payment mode: "${input.paymentMode}".`);
+      }
+      candidate.paymentMode = input.paymentMode;
+    }
 
     if (input.description !== undefined) {
       candidate.description = input.description.trim() || undefined;
@@ -398,7 +614,7 @@ export class ServiceRepository {
     id: string,
     active?: boolean,
   ): CatalogService {
-    this.checkMutationPermission(actor);
+    this.checkMutationPermission(actor, true);
 
     const s = this.services.find((item) => item.id === id);
     if (!s) {

@@ -33,30 +33,48 @@ export default function GeographyDirectoryPage() {
   // Data
   const [directoryItems, setDirectoryItems] = useState<GeographyDirectoryItem[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const [accessError, setAccessError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!user) {
+      setCountries([]);
+      setCities([]);
+      setDestinations([]);
+      setDirectoryItems([]);
+      setTotalCount(0);
+      setAccessError("Authentication required to access Geography Directory.");
+      return;
+    }
+
     const loadData = () => {
-      const c = geographyRepository.listCountries(user);
-      const ct = geographyRepository.listCities(user);
-      const d = geographyRepository.listDestinations(user);
-      setCountries(c);
-      setCities(ct);
-      setDestinations(d);
+      try {
+        const c = geographyRepository.listCountries(user);
+        const ct = geographyRepository.listCities(user);
+        const d = geographyRepository.listDestinations(user);
+        setCountries(c);
+        setCities(ct);
+        setDestinations(d);
 
-      const activeFilter = selectedStatus === "ALL" ? undefined : selectedStatus === "ACTIVE";
+        const activeFilter = selectedStatus === "ALL" ? undefined : selectedStatus === "ACTIVE";
 
-      const result = geographyRepository.getDirectoryItems(user, {
-        countryId: selectedCountry,
-        cityId: selectedCity,
-        destinationId: selectedDestination,
-        active: activeFilter,
-        search: searchQuery.trim() || undefined,
-        page: currentPage,
-        pageSize,
-      });
+        const result = geographyRepository.getDirectoryItems(user, {
+          countryId: selectedCountry,
+          cityId: selectedCity,
+          destinationId: selectedDestination,
+          active: activeFilter,
+          search: searchQuery.trim() || undefined,
+          page: currentPage,
+          pageSize,
+        });
 
-      setDirectoryItems(result.items);
-      setTotalCount(result.total);
+        setDirectoryItems(result.items);
+        setTotalCount(result.total);
+        setAccessError(null);
+      } catch (err) {
+        setDirectoryItems([]);
+        setTotalCount(0);
+        setAccessError(err instanceof Error ? err.message : "Access Denied.");
+      }
     };
 
     loadData();
@@ -324,7 +342,12 @@ export default function GeographyDirectoryPage() {
           </div>
 
           {/* Table Body */}
-          {directoryItems.length === 0 ? (
+          {accessError ? (
+            <div className="py-12 px-6 text-center text-red-700 bg-red-50/50 text-sm">
+              <p className="font-semibold mb-1">Access Restricted (403)</p>
+              <p>{accessError}</p>
+            </div>
+          ) : directoryItems.length === 0 ? (
             <div className="py-12 text-center text-[#5B616B] text-sm">
               No geographical records match the current filters.
             </div>

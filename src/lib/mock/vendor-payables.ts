@@ -1,3 +1,5 @@
+import { fxRateRepository } from "@/lib/mock/fx-rates";
+import { hasEffectivePermission } from "@/lib/permissions/effective-permissions";
 import type {
   AuthorizedActor,
   PayableStatus,
@@ -5,7 +7,6 @@ import type {
   VendorPayable,
   VendorPayableFilterOptions,
 } from "@/types";
-import { hasCommandCenterPermission } from "@/types";
 
 export class VendorPayableValidationError extends Error {
   constructor(message: string) {
@@ -191,6 +192,11 @@ export class VendorPayableRepository {
     if (!actor || !actor.role) {
       throw new UnauthorizedPayableAccessError("Authentication required: Actor context missing.");
     }
+    if (actor.status && actor.status !== "ACTIVE") {
+      throw new UnauthorizedPayableAccessError(
+        `Actor identity is "${actor.status}" and cannot access payable records.`,
+      );
+    }
     return actor;
   }
 
@@ -221,6 +227,9 @@ export class VendorPayableRepository {
           if (p.vendorId.toLowerCase() !== validActor.vendorId?.toLowerCase()) {
             return false;
           }
+          if (filters?.bookingId && p.bookingId !== filters.bookingId) {
+            return false;
+          }
           if (filters?.status && filters.status !== "ALL" && p.status !== filters.status) {
             return false;
           }
@@ -236,7 +245,26 @@ export class VendorPayableRepository {
         .map((p) => structuredClone(p));
     }
 
-    // Admin / Super Admin / Concierge
+    // UI-API-02 & Role Restriction: Block Concierge/Driver/Staff and unauthorized Admin roles
+    const canReportFinance = hasEffectivePermission(validActor, "report.finance.view");
+    const canManagePayables = hasEffectivePermission(validActor, "vendor_payable.manage");
+
+    if (!canReportFinance && !canManagePayables) {
+      throw new UnauthorizedPayableAccessError(
+        `Role "${validActor.role}" is not authorized to view vendor payables.`,
+      );
+    }
+
+    const hasKnownContext =
+      (filters?.vendorId && filters.vendorId !== "ALL") || Boolean(filters?.bookingId?.trim());
+
+    // Without full financial reporting permission (report.finance.view), unrestricted Admin cross-vendor payable browsing is barred (UI-API-02)
+    if (!canReportFinance && !hasKnownContext) {
+      throw new UnauthorizedPayableAccessError(
+        "UI-API-02: Unrestricted cross-vendor payable browsing is disabled. Provide an explicit vendor or booking context, or grant 'report.finance.view'.",
+      );
+    }
+
     return this.payables
       .filter((p) => {
         if (
@@ -244,6 +272,9 @@ export class VendorPayableRepository {
           filters.vendorId !== "ALL" &&
           p.vendorId.toLowerCase() !== filters.vendorId.toLowerCase()
         ) {
+          return false;
+        }
+        if (filters?.bookingId && p.bookingId !== filters.bookingId) {
           return false;
         }
         if (filters?.status && filters.status !== "ALL" && p.status !== filters.status) {
@@ -284,6 +315,16 @@ export class VendorPayableRepository {
           "Unauthorized: Cannot access payable belonging to another vendor organization.",
         );
       }
+      return structuredClone(payable);
+    }
+
+    if (
+      !hasEffectivePermission(validActor, "vendor_payable.manage") &&
+      !hasEffectivePermission(validActor, "report.finance.view")
+    ) {
+      throw new UnauthorizedPayableAccessError(
+        `Role "${validActor.role}" is not authorized to view vendor payable details.`,
+      );
     }
 
     return structuredClone(payable);
@@ -302,13 +343,9 @@ export class VendorPayableRepository {
       );
     }
 
-    if (
-      !hasCommandCenterPermission(validActor.role, "manage:finance") &&
-      validActor.role !== "SUPER_ADMIN" &&
-      validActor.role !== "ADMIN"
-    ) {
+    if (!hasEffectivePermission(validActor, "vendor_payable.manage")) {
       throw new UnauthorizedPayableAccessError(
-        `Role "${validActor.role}" is not authorized to update vendor payables. Financial management permissions required.`,
+        `Actor "${validActor.name || validActor.role}" lacks effective permission "vendor_payable.manage" to update vendor payables.`,
       );
     }
 
@@ -319,8 +356,13 @@ export class VendorPayableRepository {
 
     const currentPayable = this.payables[payableIndex];
 
-    // Optimistic concurrency check
-    if (params.expectedVersion !== undefined && currentPayable.version !== params.expectedVersion) {
+    // Optimistic concurrency check: expectedVersion is strictly required
+    if (typeof params.expectedVersion !== "number" || !Number.isInteger(params.expectedVersion)) {
+      throw new VendorPayableValidationError(
+        "Expected version (expectedVersion) is required for optimistic concurrency control.",
+      );
+    }
+    if (currentPayable.version !== params.expectedVersion) {
       throw new StalePayableVersionConflictError(params.expectedVersion, currentPayable.version);
     }
 
@@ -355,7 +397,20 @@ export class VendorPayableRepository {
         );
       }
       candidate.amountPaid = params.amountPaid;
-      candidate.amountPaidXof = Math.round(params.amountPaid * (candidate.snapshotFxRate || 1));
+      if (candidate.currency.toUpperCase() === "XOF") {
+        candidate.amountPaidXof = Math.round(params.amountPaid);
+      } else if (typeof candidate.snapshotFxRate === "number" && candidate.snapshotFxRate > 0) {
+        candidate.amountPaidXof = Math.round(params.amountPaid * candidate.snapshotFxRate);
+      } else {
+        const conv = fxRateRepository.convertHistorical(
+          params.amountPaid,
+          candidate.currency,
+          "XOF",
+          candidate.createdAt,
+        );
+        candidate.snapshotFxRate = conv.rate;
+        candidate.amountPaidXof = conv.amount;
+      }
     }
 
     if (params.payoutReference !== undefined) {

@@ -30,8 +30,16 @@ export default function ServiceDetailPage() {
         return;
       }
       setService(s);
-      const customFields = serviceCustomFieldRepository.listFieldsByService(s.id);
-      setFields(customFields);
+      if (!user) {
+        setFields([]);
+        return;
+      }
+      try {
+        const customFields = serviceCustomFieldRepository.listFieldsByService(user, s.id);
+        setFields(customFields);
+      } catch {
+        setFields([]);
+      }
     };
 
     load();
@@ -41,7 +49,7 @@ export default function ServiceDetailPage() {
       unsubService();
       unsubFields();
     };
-  }, [serviceId]);
+  }, [serviceId, user]);
 
   const handleToggleActive = () => {
     if (!user || !service) return;

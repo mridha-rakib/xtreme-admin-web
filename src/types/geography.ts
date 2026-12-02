@@ -1,11 +1,14 @@
-export type DestinationType =
-  | "AIRPORT"
-  | "PORT_MARINA"
-  | "RESORT_HOTEL"
-  | "DISTRICT"
-  | "ALPINE_STATION"
-  | "CITY_CENTER"
-  | "OTHER";
+export const APPROVED_DESTINATION_TYPES = [
+  "AIRPORT",
+  "PORT_MARINA",
+  "RESORT_HOTEL",
+  "DISTRICT",
+  "ALPINE_STATION",
+  "CITY_CENTER",
+  "OTHER",
+] as const;
+
+export type DestinationType = (typeof APPROVED_DESTINATION_TYPES)[number];
 
 export interface LocalizedText {
   en: string;
@@ -181,7 +184,7 @@ export interface GeographicCoverageItem {
   destinationId?: string;
   destinationName?: string;
   activeContext: string;
-  intendedCoverage: "Full" | "Partial" | "Standard" | "Excluded";
+  intendedCoverage: "Unresolved (UI-API-07)";
 }
 
 export interface GeographicCoverageContext {

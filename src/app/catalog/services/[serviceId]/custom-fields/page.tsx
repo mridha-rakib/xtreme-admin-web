@@ -39,13 +39,22 @@ export default function ServiceCustomFieldsPage() {
       }
       setService(s);
 
-      const data = serviceCustomFieldRepository.listFieldsByService(s.id, {
-        search: searchQuery.trim() || undefined,
-        usage: usageFilter !== "ALL" ? (usageFilter as CustomFieldUsage) : undefined,
-        dataType: dataTypeFilter !== "ALL" ? (dataTypeFilter as CustomFieldDataType) : undefined,
-        active: statusFilter === "ALL" ? undefined : statusFilter === "ACTIVE",
-      });
-      setFields(data);
+      if (!user) {
+        setFields([]);
+        return;
+      }
+
+      try {
+        const data = serviceCustomFieldRepository.listFieldsByService(user, s.id, {
+          search: searchQuery.trim() || undefined,
+          usage: usageFilter !== "ALL" ? (usageFilter as CustomFieldUsage) : undefined,
+          dataType: dataTypeFilter !== "ALL" ? (dataTypeFilter as CustomFieldDataType) : undefined,
+          active: statusFilter === "ALL" ? undefined : statusFilter === "ACTIVE",
+        });
+        setFields(data);
+      } catch {
+        setFields([]);
+      }
     };
 
     loadData();
@@ -55,7 +64,7 @@ export default function ServiceCustomFieldsPage() {
       unsubService();
       unsubFields();
     };
-  }, [serviceId, searchQuery, usageFilter, dataTypeFilter, statusFilter]);
+  }, [user, serviceId, searchQuery, usageFilter, dataTypeFilter, statusFilter]);
 
   const handleToggleActive = (fieldId: string, currentActive: boolean) => {
     if (!user) return;

@@ -1,3 +1,10 @@
+import type {
+  CanonicalPermission,
+  OperationalRoleCode,
+  OperationalUserStatus,
+  PermissionOverride,
+} from "./access";
+
 export type CommandCenterRole = "SUPER_ADMIN" | "ADMIN" | "CONCIERGE" | "VENDOR";
 
 export type CommandCenterPermission =
@@ -87,6 +94,9 @@ export interface CommandCenterUser {
   name: string;
   email: string;
   role: CommandCenterRole;
+  roles?: OperationalRoleCode[];
+  status?: OperationalUserStatus;
+  permissionOverrides?: PermissionOverride[];
   avatarUrl?: string;
   department?: string;
   vendorId?: string;
@@ -97,8 +107,13 @@ export interface AuthorizedActor {
   name?: string;
   email?: string;
   role: CommandCenterRole;
+  roles?: OperationalRoleCode[];
+  status?: OperationalUserStatus;
+  permissionOverrides?: PermissionOverride[];
   vendorId?: string;
 }
+
+export type EffectivePermissionCheck = CanonicalPermission;
 
 export interface CommandCenterSession {
   user: CommandCenterUser | null;
@@ -131,3 +146,4 @@ export * from "./catalog";
 export * from "./service";
 export * from "./custom-field";
 export * from "./geography";
+export * from "./access";

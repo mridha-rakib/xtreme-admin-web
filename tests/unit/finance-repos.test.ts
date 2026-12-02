@@ -328,7 +328,7 @@ describe("Batch 9 & 10 Repositories & Domain Corrections", () => {
 
   describe("Catalog Repository Authorization", () => {
     it("lists seeded catalog categories with hierarchy and localization", () => {
-      const categories = catalogRepository.listCategories();
+      const categories = catalogRepository.listCategories(superAdminUser);
       expect(categories.length).toBeGreaterThanOrEqual(8);
 
       const aviation = categories.find((c) => c.slug === "aviation");
@@ -338,8 +338,14 @@ describe("Batch 9 & 10 Repositories & Domain Corrections", () => {
       expect(aviation?.parentId).toBeUndefined(); // Root
     });
 
+    it("rejects unauthenticated callers from catalog category listing", () => {
+      expect(() => {
+        catalogRepository.listCategories();
+      }).toThrow(UnauthorizedCatalogAccessError);
+    });
+
     it("filters categories by parent category", () => {
-      const subcategories = catalogRepository.listCategories({
+      const subcategories = catalogRepository.listCategories(superAdminUser, {
         parentId: "cat_aviation",
       });
       expect(subcategories.length).toBeGreaterThanOrEqual(2);

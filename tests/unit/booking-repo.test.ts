@@ -1,4 +1,9 @@
-import { StaleVersionConflictError, bookingRepository } from "@/lib/mock/bookings";
+import {
+  BookingValidationError,
+  StaleVersionConflictError,
+  bookingRepository,
+  getVendorIdForBooking,
+} from "@/lib/mock/bookings";
 import { beforeEach, describe, expect, it } from "vitest";
 
 describe("BookingRepository Unit & Domain Model Tests", () => {
@@ -44,7 +49,7 @@ describe("BookingRepository Unit & Domain Model Tests", () => {
     const newBkg = bookingRepository.createBooking({
       customerId: "cus_001",
       serviceId: "srv_airport",
-      vendorServiceId: "Executive Sedan Pickup",
+      vendorServiceId: "vs_sedan_pickup",
       tripId: "TRIP-261124-04",
       destination: "Newark Liberty Airport",
       schedule: "2026-11-26T14:00:00",
@@ -58,10 +63,60 @@ describe("BookingRepository Unit & Domain Model Tests", () => {
     expect(newBkg.vendorDecision).toBe("ACCEPTED");
     expect(newBkg.customerName).toBe("Olivia Carter");
     expect(newBkg.destination).toBe("Newark Liberty Airport");
+    expect(newBkg.vendorId).toBe("vnd_005");
+    expect(getVendorIdForBooking(newBkg)).toBe("vnd_005");
 
     // Listed in repository
     const found = bookingRepository.getBookingById(newBkg.id);
     expect(found).toBeDefined();
+  });
+
+  it("rejects unknown customer, unknown vendor service, or unresolvable vendor without silent fallbacks", () => {
+    expect(() =>
+      bookingRepository.createBooking({
+        customerId: "cus_nonexistent",
+        serviceId: "srv_airport",
+        vendorServiceId: "vs_sedan_pickup",
+        destination: "JFK",
+        schedule: "2026-11-26T14:00:00",
+        dynamicFields: {},
+      }),
+    ).toThrow(BookingValidationError);
+
+    expect(() =>
+      bookingRepository.createBooking({
+        customerId: "cus_001",
+        serviceId: "srv_airport",
+        vendorServiceId: "arbitrary_unregistered_service",
+        destination: "JFK",
+        schedule: "2026-11-26T14:00:00",
+        dynamicFields: {},
+      }),
+    ).toThrow(BookingValidationError);
+
+    expect(() =>
+      bookingRepository.createBooking({
+        customerId: "cus_001",
+        serviceId: "srv_aviation_01",
+        vendorServiceId: "vs_aerojet_heavy",
+        destination: "Nice Airport",
+        schedule: "2026-11-26T14:00:00",
+        dynamicFields: {}, // Missing required custom field pax_count on srv_aviation_01
+      }),
+    ).toThrow(BookingValidationError);
+
+    const existing = bookingRepository.getBookingById("bkg_018");
+    expect(existing).toBeDefined();
+    if (existing) {
+      const unknownVendorBooking = {
+        ...existing,
+        vendorId: undefined,
+        allocation: undefined,
+        vendorServiceId: "vs_completely_unknown",
+        dynamicFields: {},
+      };
+      expect(getVendorIdForBooking(unknownVendorBooking)).toBeUndefined();
+    }
   });
 
   it("confirms a booking and increments authoritative version", () => {

@@ -2,12 +2,8 @@ import { bookingRepository } from "@/lib/mock/bookings";
 import { fxRateRepository } from "@/lib/mock/fx-rates";
 import { paymentRepository } from "@/lib/mock/payments";
 import { vendorPayableRepository } from "@/lib/mock/vendor-payables";
-import {
-  type AuthorizedActor,
-  type FinancialDateRange,
-  type FinancialSummaryMetrics,
-  hasCommandCenterPermission,
-} from "@/types";
+import { hasEffectivePermission } from "@/lib/permissions/effective-permissions";
+import type { AuthorizedActor, FinancialDateRange, FinancialSummaryMetrics } from "@/types";
 
 export class UnauthorizedFinanceReportAccessError extends Error {
   constructor(message: string) {
@@ -95,9 +91,9 @@ export class FinancialReportingService {
       );
     }
 
-    if (!hasCommandCenterPermission(actor.role, "view:finance") && actor.role !== "SUPER_ADMIN") {
+    if (!hasEffectivePermission(actor, "report.finance.view")) {
       throw new UnauthorizedFinanceReportAccessError(
-        `Role "${actor.role}" is not authorized to view financial reporting metrics. Access is restricted to Command Center administrators.`,
+        `Actor "${actor.name || actor.role}" is not authorized to view financial reporting metrics. Effective permission "report.finance.view" is required.`,
       );
     }
 
@@ -106,7 +102,7 @@ export class FinancialReportingService {
 
     // Fetch all bookings without artificial pagination cutoff
     const allBookings = bookingRepository.listBookings({ pageSize: 10000 }).items;
-    const allPayments = paymentRepository.listPayments();
+    const allPayments = paymentRepository.listPayments(actor);
     const allPayables = vendorPayableRepository.listPayables(actor);
 
     // 1. Customer Revenue: recognized bookings in reporting interval
@@ -159,30 +155,52 @@ export class FinancialReportingService {
     const grossMarginPercentage =
       customerRevenueXof > 0 ? Number(((grossMarginXof / customerRevenueXof) * 100).toFixed(1)) : 0;
 
-    // 4 & 5. Payments Received & Refunds Issued in interval
+    // 4 & 5. Payments Received & Refunds Issued in interval using actual settlement / refund dates
     let paymentsReceivedXof = 0;
     let refundsIssuedXof = 0;
     for (const pmt of allPayments) {
-      const pmtDateMs = Date.parse(pmt.createdAt);
-      if (pmtDateMs < startMs || pmtDateMs > endMs) continue;
+      const paymentEventMs = Date.parse(pmt.createdAt);
+      if (pmt.settledAmount > 0 && paymentEventMs >= startMs && paymentEventMs <= endMs) {
+        try {
+          paymentsReceivedXof += fxRateRepository.convertHistorical(
+            pmt.settledAmount,
+            pmt.currency,
+            "XOF",
+            pmt.createdAt,
+          ).amount;
+        } catch {
+          incompleteData = true;
+        }
+      }
 
-      try {
-        const settledXof = fxRateRepository.convertHistorical(
-          pmt.settledAmount,
-          pmt.currency,
-          "XOF",
-          pmt.createdAt,
-        ).amount;
-        const refundedXof = fxRateRepository.convertHistorical(
-          pmt.refundedAmount,
-          pmt.currency,
-          "XOF",
-          pmt.createdAt,
-        ).amount;
-        paymentsReceivedXof += settledXof;
-        refundsIssuedXof += refundedXof;
-      } catch {
-        incompleteData = true;
+      if (pmt.refunds && pmt.refunds.length > 0) {
+        for (const refund of pmt.refunds) {
+          if (refund.status !== "COMPLETED") continue;
+          const refundTs = refund.completedAt || refund.createdAt;
+          const refundMs = Date.parse(refundTs);
+          if (refundMs < startMs || refundMs > endMs) continue;
+          try {
+            refundsIssuedXof += fxRateRepository.convertHistorical(
+              refund.amount,
+              refund.currency,
+              "XOF",
+              refundTs,
+            ).amount;
+          } catch {
+            incompleteData = true;
+          }
+        }
+      } else if (pmt.refundedAmount > 0 && paymentEventMs >= startMs && paymentEventMs <= endMs) {
+        try {
+          refundsIssuedXof += fxRateRepository.convertHistorical(
+            pmt.refundedAmount,
+            pmt.currency,
+            "XOF",
+            pmt.createdAt,
+          ).amount;
+        } catch {
+          incompleteData = true;
+        }
       }
     }
 

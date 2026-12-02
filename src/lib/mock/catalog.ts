@@ -1,5 +1,5 @@
+import { hasEffectivePermission } from "@/lib/permissions/effective-permissions";
 import type { AuthorizedActor, CatalogCategory, CatalogFilterOptions } from "@/types";
-import { hasCommandCenterPermission } from "@/types";
 
 export class CatalogValidationError extends Error {
   constructor(message: string) {
@@ -216,9 +216,10 @@ export class CatalogRepository {
   }
 
   /**
-   * List categories with role authorization checks.
-   * Administrative personas receive full catalog management visibility.
+   * List categories with fail-closed role authorization checks.
+   * Administrative personas with catalog.view receive full catalog management visibility.
    * Vendor and Concierge personas receive only the public active categories projection.
+   * Unauthenticated or suspended actors are rejected.
    */
   public listCategories(
     actorOrFilters?: AuthorizedActor | CatalogFilterOptions | null,
@@ -227,15 +228,27 @@ export class CatalogRepository {
     let actor: AuthorizedActor | null | undefined;
     let filters: CatalogFilterOptions | undefined;
 
-    if (actorOrFilters && "role" in actorOrFilters) {
+    if (actorOrFilters && typeof actorOrFilters === "object" && "role" in actorOrFilters) {
       actor = actorOrFilters as AuthorizedActor;
       filters = maybeFilters;
     } else {
-      filters = actorOrFilters as CatalogFilterOptions;
+      filters = actorOrFilters as CatalogFilterOptions | undefined;
     }
 
-    if (actor && (actor.role === "VENDOR" || actor.role === "CONCIERGE")) {
+    if (!actor || !actor.role || actor.status === "SUSPENDED") {
+      throw new UnauthorizedCatalogAccessError(
+        "Authentication required: Active actor context is required to access catalog categories.",
+      );
+    }
+
+    if (actor.role === "VENDOR" || actor.role === "CONCIERGE") {
       return this.listPublicCategories(filters);
+    }
+
+    if (!hasEffectivePermission(actor, "catalog.view")) {
+      throw new UnauthorizedCatalogAccessError(
+        `Role "${actor.role}" lacks "catalog.view" permission to access command-center categories.`,
+      );
     }
 
     return this.categories
@@ -284,17 +297,15 @@ export class CatalogRepository {
     id: string,
     active?: boolean,
   ): CatalogCategory {
-    if (!actor || !actor.role) {
-      throw new UnauthorizedCatalogAccessError("Authentication required: Actor context missing.");
+    if (!actor || !actor.role || actor.status === "SUSPENDED") {
+      throw new UnauthorizedCatalogAccessError(
+        "Authentication required: Active actor context required.",
+      );
     }
 
-    if (
-      !hasCommandCenterPermission(actor.role, "manage:assets") &&
-      actor.role !== "SUPER_ADMIN" &&
-      actor.role !== "ADMIN"
-    ) {
+    if (actor.role !== "SUPER_ADMIN" || !hasEffectivePermission(actor, "catalog.manage")) {
       throw new UnauthorizedCatalogAccessError(
-        `Role "${actor.role}" is not authorized to modify catalog categories. Permission "manage:assets" or administrative authority required.`,
+        `Role "${actor.role}" is not authorized to modify catalog categories. Super Admin "catalog.manage" authority required.`,
       );
     }
 

@@ -4,6 +4,7 @@ import { CommandCenterShell } from "@/components/layout/CommandCenterShell";
 import { Button } from "@/components/ui/Button";
 import { FinanceNavigationTabs } from "@/features/finance/FinanceNavigationTabs";
 import { useSession } from "@/lib/auth/session";
+import { fxRateRepository } from "@/lib/mock/fx-rates";
 import { vendorPayableRepository } from "@/lib/mock/vendor-payables";
 import type { PayableStatus, VendorPayable } from "@/types";
 import Link from "next/link";
@@ -15,6 +16,7 @@ export default function VendorPayablesListPage() {
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [vendorFilter, setVendorFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [accessError, setAccessError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -27,8 +29,10 @@ export default function VendorPayablesListPage() {
         };
         const data = vendorPayableRepository.listPayables(user, filters);
         setPayables(data);
-      } catch {
+        setAccessError(null);
+      } catch (err) {
         setPayables([]);
+        setAccessError(err instanceof Error ? err.message : "Access Denied");
       }
     };
 
@@ -37,9 +41,30 @@ export default function VendorPayablesListPage() {
     return () => unsubscribe();
   }, [user, statusFilter, vendorFilter, searchQuery]);
 
-  const totalDue = payables.reduce((sum, p) => sum + p.amountDue, 0);
-  const totalPaid = payables.reduce((sum, p) => sum + p.amountPaid, 0);
-  const pendingDisbursements = Math.max(0, totalDue - totalPaid);
+  // Normalize all amounts into authoritative base XOF via historical transaction FX snapshots (never sum mixed currencies directly)
+  const { totalDueXof, totalPaidXof, hasIncompleteFx } = payables.reduce(
+    (acc, p) => {
+      try {
+        const dueXof =
+          typeof p.amountDueXof === "number"
+            ? p.amountDueXof
+            : fxRateRepository.convertHistorical(p.amountDue, p.currency, "XOF", p.createdAt)
+                .amount;
+        const paidXof =
+          typeof p.amountPaidXof === "number"
+            ? p.amountPaidXof
+            : fxRateRepository.convertHistorical(p.amountPaid, p.currency, "XOF", p.createdAt)
+                .amount;
+        acc.totalDueXof += dueXof;
+        acc.totalPaidXof += paidXof;
+      } catch {
+        acc.hasIncompleteFx = true;
+      }
+      return acc;
+    },
+    { totalDueXof: 0, totalPaidXof: 0, hasIncompleteFx: false },
+  );
+  const pendingDisbursementsXof = Math.max(0, totalDueXof - totalPaidXof);
 
   const getStatusBadge = (status: PayableStatus) => {
     switch (status) {
@@ -119,10 +144,10 @@ export default function VendorPayablesListPage() {
               Total Obligation Due
             </span>
             <div className="text-2xl font-bold text-[#0B0C0E] mt-1">
-              ${totalDue.toLocaleString()}
+              XOF {totalDueXof.toLocaleString()}
             </div>
             <span className="text-[11px] text-[#5B616B] mt-0.5 block">
-              Cumulative agreed vendor costs
+              Cumulative agreed vendor costs{hasIncompleteFx ? " (partial FX)" : ""}
             </span>
           </div>
 
@@ -131,7 +156,7 @@ export default function VendorPayablesListPage() {
               Disbursed to Date
             </span>
             <div className="text-2xl font-bold text-[#027A48] mt-1">
-              ${totalPaid.toLocaleString()}
+              XOF {totalPaidXof.toLocaleString()}
             </div>
             <span className="text-[11px] text-[#5B616B] mt-0.5 block">
               Verified corporate wire transfers
@@ -143,7 +168,7 @@ export default function VendorPayablesListPage() {
               Pending Disbursement
             </span>
             <div className="text-2xl font-bold text-[#B54708] mt-1">
-              ${pendingDisbursements.toLocaleString()}
+              XOF {pendingDisbursementsXof.toLocaleString()}
             </div>
             <span className="text-[11px] text-[#5B616B] mt-0.5 block">
               Awaiting close-out or verification
@@ -220,7 +245,14 @@ export default function VendorPayablesListPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#DDD8CF] text-[#0B0C0E]">
-                {payables.length === 0 ? (
+                {accessError ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 px-4 text-center text-[#B42318] bg-[#FEF3F2]">
+                      <div className="font-semibold">Access Restricted (403)</div>
+                      <div className="text-xs mt-1">{accessError}</div>
+                    </td>
+                  </tr>
+                ) : payables.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-8 text-center text-[#5B616B]">
                       No vendor payables found matching current filters.

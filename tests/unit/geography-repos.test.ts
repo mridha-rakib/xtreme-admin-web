@@ -22,6 +22,11 @@ const adminUser: CommandCenterUser = {
   role: "ADMIN",
 };
 
+const adminWithGeoOverride: CommandCenterUser = {
+  ...adminUser,
+  permissionOverrides: [{ permission: "geography.manage", effect: "ALLOW" }],
+};
+
 const conciergeUser: CommandCenterUser = {
   id: "usr_concierge_1",
   email: "concierge@xtreme.local",
@@ -143,6 +148,17 @@ describe("Batch 11 Geography Repositories & UI-API-07 Boundary", () => {
     });
 
     it("creates a new city linked to valid parent country with IANA timezone", () => {
+      expect(() => {
+        geographyRepository.createCity(
+          {
+            countryId: "geo_cty_fr",
+            name: "Cannes",
+            timezone: "Europe/Paris",
+          },
+          adminUser,
+        );
+      }).toThrow(UnauthorizedGeographyAccessError);
+
       const created = geographyRepository.createCity(
         {
           countryId: "geo_cty_fr",
@@ -150,7 +166,7 @@ describe("Batch 11 Geography Repositories & UI-API-07 Boundary", () => {
           localizedNames: { en: "Cannes", fr: "Cannes" },
           timezone: "Europe/Paris",
         },
-        adminUser,
+        adminWithGeoOverride,
       );
 
       expect(created.name).toBe("Cannes");
@@ -167,7 +183,7 @@ describe("Batch 11 Geography Repositories & UI-API-07 Boundary", () => {
             name: "Nowhere",
             timezone: "UTC",
           },
-          adminUser,
+          adminWithGeoOverride,
         );
       }).toThrow(GeographyValidationError);
     });
@@ -211,7 +227,7 @@ describe("Batch 11 Geography Repositories & UI-API-07 Boundary", () => {
           name: "Promenade des Anglais",
           type: "DISTRICT",
         },
-        adminUser,
+        adminWithGeoOverride,
       );
 
       expect(created.name).toBe("Promenade des Anglais");
@@ -279,7 +295,7 @@ describe("Batch 11 Geography Repositories & UI-API-07 Boundary", () => {
   });
 
   describe("Geographic Coverage & UI-API-07 Architectural Boundary (CC-GEO-05)", () => {
-    it("retrieves read-only coverage matrix for service context", () => {
+    it("retrieves read-only coverage matrix for service context without fabricated persistence", () => {
       const cov = geographyRepository.getCoverageAssignment(
         "SERVICE",
         "srv_aviation_01",
@@ -291,16 +307,26 @@ describe("Batch 11 Geography Repositories & UI-API-07 Boundary", () => {
       expect(cov.entityName).toBe("Private Jet Charter · Europe");
       expect(cov.coverages.length).toBeGreaterThanOrEqual(8);
       expect(cov.coverages[0].countryName).toBe("United States");
-      expect(cov.coverages[0].intendedCoverage).toBe("Full");
+      expect(cov.coverages[0].intendedCoverage).toBe("Unresolved (UI-API-07)");
     });
 
-    it("retrieves read-only coverage matrix for vendor context", () => {
-      const cov = geographyRepository.getCoverageAssignment("VENDOR", "ven_01", superAdminUser);
+    it("retrieves read-only coverage matrix for real vendor context and rejects nonexistent entity", () => {
+      const cov = geographyRepository.getCoverageAssignment("VENDOR", "vnd_005", superAdminUser);
 
       expect(cov.contextType).toBe("VENDOR");
-      expect(cov.entityId).toBe("ven_01");
-      expect(cov.entityName).toBe("Monaco Luxury Aviation Ltd.");
+      expect(cov.entityId).toBe("vnd_005");
+      expect(cov.entityName).toBe("Monaco Chauffeur Prestige");
       expect(cov.coverages.length).toBeGreaterThanOrEqual(8);
+
+      // Nonexistent vendor must be rejected
+      expect(() => {
+        geographyRepository.getCoverageAssignment("VENDOR", "ven_01", superAdminUser);
+      }).toThrow(GeographyValidationError);
+
+      // Cross-vendor inspection must be denied
+      expect(() => {
+        geographyRepository.getCoverageAssignment("VENDOR", "vnd_aerojet_99", vendorUser);
+      }).toThrow(UnauthorizedGeographyAccessError);
     });
 
     it("enforces UI-API-07 boundary: saveCoverageAssignment throws UnresolvedCoverageContractError", () => {

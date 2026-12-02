@@ -1,12 +1,31 @@
 import { serviceRepository } from "@/lib/mock/services";
+import { hasEffectivePermission } from "@/lib/permissions/effective-permissions";
 import type {
   AuthorizedActor,
   CreateCustomFieldInput,
+  CustomFieldDataType,
   CustomFieldFilterOptions,
+  CustomFieldUsage,
   ServiceCustomField,
   UpdateCustomFieldInput,
 } from "@/types";
-import { hasCommandCenterPermission } from "@/types";
+
+export const APPROVED_CUSTOM_FIELD_DATA_TYPES: readonly CustomFieldDataType[] = [
+  "TEXT",
+  "NUMBER",
+  "BOOLEAN",
+  "SELECT",
+  "MULTI_SELECT",
+  "DATE",
+  "DATETIME",
+  "TEXTAREA",
+];
+
+export const APPROVED_CUSTOM_FIELD_USAGES: readonly CustomFieldUsage[] = [
+  "BOOKING_FORM",
+  "INTERNAL_OPS",
+  "INVOICE",
+];
 
 export class CustomFieldValidationError extends Error {
   constructor(message: string) {
@@ -240,18 +259,14 @@ export class ServiceCustomFieldRepository {
   }
 
   private checkMutationPermission(actor: AuthorizedActor | null | undefined): AuthorizedActor {
-    if (!actor || !actor.role) {
+    if (!actor || !actor.role || actor.status === "SUSPENDED") {
       throw new UnauthorizedCustomFieldAccessError(
-        "Authentication required: Actor context missing.",
+        "Authentication required: Active actor context missing.",
       );
     }
-    if (
-      !hasCommandCenterPermission(actor.role, "manage:assets") &&
-      actor.role !== "SUPER_ADMIN" &&
-      actor.role !== "ADMIN"
-    ) {
+    if (!hasEffectivePermission(actor, "catalog.manage_fields")) {
       throw new UnauthorizedCustomFieldAccessError(
-        `Role "${actor.role}" is not authorized to create or modify service custom fields. Administrative authority or "manage:assets" required.`,
+        `Role "${actor.role}" is not authorized to create or modify service custom fields. Canonical permission "catalog.manage_fields" required.`,
       );
     }
     return actor;
@@ -262,8 +277,8 @@ export class ServiceCustomFieldRepository {
     for (const f of this.fields) {
       countsByService[f.serviceId] = (countsByService[f.serviceId] || 0) + 1;
     }
-    for (const s of serviceRepository.listServices()) {
-      serviceRepository.updateCustomFieldCount(s.id, countsByService[s.id] || 0);
+    for (const sid of serviceRepository.getAllServiceIds()) {
+      serviceRepository.updateCustomFieldCount(sid, countsByService[sid] || 0);
     }
   }
 
@@ -272,7 +287,17 @@ export class ServiceCustomFieldRepository {
     serviceRepository.updateCustomFieldCount(serviceId, count);
   }
 
-  public listFieldsByService(
+  /**
+   * Active-only field projection for customer/booking-intake form rendering.
+   */
+  public listPublicFieldsByService(
+    serviceId: string,
+    filters?: Omit<CustomFieldFilterOptions, "active">,
+  ): ServiceCustomField[] {
+    return this.filterFields(serviceId, { ...filters, active: true });
+  }
+
+  private filterFields(
     serviceId: string,
     filters?: CustomFieldFilterOptions,
   ): ServiceCustomField[] {
@@ -308,6 +333,47 @@ export class ServiceCustomFieldRepository {
       .map((f) => structuredClone(f));
   }
 
+  public listFieldsByService(
+    actorOrServiceId: AuthorizedActor | string | null | undefined,
+    serviceIdOrFilters?: string | CustomFieldFilterOptions,
+    maybeFilters?: CustomFieldFilterOptions,
+  ): ServiceCustomField[] {
+    if (
+      !actorOrServiceId ||
+      typeof actorOrServiceId !== "object" ||
+      !("role" in actorOrServiceId) ||
+      !actorOrServiceId.role ||
+      actorOrServiceId.status === "SUSPENDED"
+    ) {
+      throw new UnauthorizedCustomFieldAccessError(
+        "Authentication required: Active actor context required to inspect service custom fields.",
+      );
+    }
+
+    const actor = actorOrServiceId as AuthorizedActor;
+    const serviceId = typeof serviceIdOrFilters === "string" ? serviceIdOrFilters : "";
+    const filters = maybeFilters;
+
+    if (!serviceId) {
+      throw new CustomFieldValidationError("Service ID is required.");
+    }
+
+    if (actor.role === "VENDOR" || actor.role === "CONCIERGE") {
+      return this.filterFields(serviceId, { ...filters, active: true });
+    }
+
+    if (
+      !hasEffectivePermission(actor, "catalog.manage_fields") &&
+      !hasEffectivePermission(actor, "catalog.view")
+    ) {
+      throw new UnauthorizedCustomFieldAccessError(
+        `Role "${actor.role}" is not authorized to view custom field configuration.`,
+      );
+    }
+
+    return this.filterFields(serviceId, filters);
+  }
+
   public getFieldById(id: string): ServiceCustomField | undefined {
     const f = this.fields.find(
       (item) => item.id === id || item.id.toLowerCase() === id.toLowerCase(),
@@ -340,6 +406,12 @@ export class ServiceCustomFieldRepository {
       .replace(/[^a-z0-9_]+/g, "_")
       .replace(/(^_|_$)/g, "");
 
+    if (!fieldKey) {
+      throw new CustomFieldValidationError(
+        "Field key must contain at least one alphanumeric character.",
+      );
+    }
+
     // Uniqueness within service
     if (this.fields.some((f) => f.serviceId === service.id && f.fieldKey === fieldKey)) {
       throw new CustomFieldValidationError(
@@ -351,9 +423,23 @@ export class ServiceCustomFieldRepository {
       throw new CustomFieldValidationError("Field label is required.");
     }
 
+    if (!APPROVED_CUSTOM_FIELD_DATA_TYPES.includes(input.dataType)) {
+      throw new CustomFieldValidationError(
+        `Unapproved custom field dataType: "${input.dataType}".`,
+      );
+    }
+
+    if (!APPROVED_CUSTOM_FIELD_USAGES.includes(input.usage)) {
+      throw new CustomFieldValidationError(`Unapproved custom field usage: "${input.usage}".`);
+    }
+
+    const cleanedOptions = input.options
+      ? input.options.map((o) => o.trim()).filter(Boolean)
+      : undefined;
+
     if (
       (input.dataType === "SELECT" || input.dataType === "MULTI_SELECT") &&
-      (!input.options || input.options.length === 0)
+      (!cleanedOptions || cleanedOptions.length === 0)
     ) {
       throw new CustomFieldValidationError(
         `Options list cannot be empty for data type "${input.dataType}".`,
@@ -362,6 +448,9 @@ export class ServiceCustomFieldRepository {
 
     const existingFields = this.fields.filter((f) => f.serviceId === service.id);
     const sortOrder = input.sortOrder !== undefined ? input.sortOrder : existingFields.length + 1;
+    if (!Number.isFinite(sortOrder) || sortOrder < 0) {
+      throw new CustomFieldValidationError("Sort order must be a non-negative number.");
+    }
 
     const now = new Date().toISOString();
     const newField: ServiceCustomField = {
@@ -378,7 +467,7 @@ export class ServiceCustomFieldRepository {
       required: input.required ?? false,
       customerVisible: input.customerVisible ?? true,
       sortOrder,
-      options: input.options ? input.options.map((o) => o.trim()).filter(Boolean) : undefined,
+      options: cleanedOptions,
       defaultValue: input.defaultValue,
       placeholder: input.placeholder?.trim() || undefined,
       helpText: input.helpText?.trim() || undefined,
@@ -407,35 +496,52 @@ export class ServiceCustomFieldRepository {
 
     const currentField = this.fields[index];
 
+    if (
+      input.expectedVersion === undefined ||
+      input.expectedVersion === null ||
+      !Number.isInteger(input.expectedVersion)
+    ) {
+      throw new CustomFieldValidationError(
+        "Authoritative expectedVersion is required to update a service custom field.",
+      );
+    }
+
     // Optimistic concurrency control
-    if (input.expectedVersion !== undefined && currentField.version !== input.expectedVersion) {
+    if (currentField.version !== input.expectedVersion) {
       throw new StaleCustomFieldVersionConflictError(input.expectedVersion, currentField.version);
     }
 
     const candidate: ServiceCustomField = structuredClone(currentField);
 
     if (input.fieldKey !== undefined) {
-      const fieldKey = input.fieldKey
+      const normalizedKey = input.fieldKey
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9_]+/g, "_")
         .replace(/(^_|_$)/g, "");
 
-      if (!fieldKey) {
+      if (!normalizedKey) {
         throw new CustomFieldValidationError("Field key cannot be blank.");
       }
 
-      if (
-        this.fields.some(
-          (f) =>
-            f.id !== candidate.id && f.serviceId === candidate.serviceId && f.fieldKey === fieldKey,
-        )
-      ) {
+      if (normalizedKey !== currentField.fieldKey) {
         throw new CustomFieldValidationError(
-          `Field key "${fieldKey}" already exists on this service.`,
+          `Field key "${currentField.fieldKey}" is immutable once created to preserve historical booking answers.`,
         );
       }
-      candidate.fieldKey = fieldKey;
+    }
+
+    if (input.dataType !== undefined && input.dataType !== currentField.dataType) {
+      throw new CustomFieldValidationError(
+        `Custom field dataType "${currentField.dataType}" is immutable once created to preserve historical booking answers.`,
+      );
+    }
+
+    if (input.usage !== undefined) {
+      if (!APPROVED_CUSTOM_FIELD_USAGES.includes(input.usage)) {
+        throw new CustomFieldValidationError(`Unapproved custom field usage: "${input.usage}".`);
+      }
+      candidate.usage = input.usage;
     }
 
     if (input.label !== undefined) {
@@ -452,13 +558,24 @@ export class ServiceCustomFieldRepository {
       };
     }
 
-    if (input.dataType !== undefined) candidate.dataType = input.dataType;
-    if (input.usage !== undefined) candidate.usage = input.usage;
     if (input.required !== undefined) candidate.required = input.required;
     if (input.customerVisible !== undefined) candidate.customerVisible = input.customerVisible;
-    if (input.sortOrder !== undefined) candidate.sortOrder = input.sortOrder;
+    if (input.sortOrder !== undefined) {
+      if (!Number.isFinite(input.sortOrder) || input.sortOrder < 0) {
+        throw new CustomFieldValidationError("Sort order must be a non-negative number.");
+      }
+      candidate.sortOrder = input.sortOrder;
+    }
     if (input.options !== undefined) {
       candidate.options = input.options.map((o) => o.trim()).filter(Boolean);
+    }
+    if (
+      (candidate.dataType === "SELECT" || candidate.dataType === "MULTI_SELECT") &&
+      (!candidate.options || candidate.options.length === 0)
+    ) {
+      throw new CustomFieldValidationError(
+        `Options list cannot be empty for data type "${candidate.dataType}".`,
+      );
     }
     if (input.defaultValue !== undefined) candidate.defaultValue = input.defaultValue;
     if (input.placeholder !== undefined)

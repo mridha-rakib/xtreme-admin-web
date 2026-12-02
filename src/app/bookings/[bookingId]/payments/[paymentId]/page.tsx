@@ -29,34 +29,39 @@ export default function PaymentDetailPage() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!paymentId) return;
+    if (!paymentId || !user) return;
 
     const loadData = () => {
-      const p = paymentRepository.getPaymentById(paymentId);
-      if (p) {
-        setPayment({ ...p });
-        setRefundAmount(p.refundableRemainder);
-        const b = bookingRepository.getBookingById(p.bookingId);
-        setBooking(b || null);
-      } else {
-        // Try finding by booking ID fallback
-        const paymentsForBooking = paymentRepository.listPaymentsByBooking(bookingId);
-        if (paymentsForBooking.length > 0) {
-          const first = paymentsForBooking[0];
-          setPayment({ ...first });
-          setRefundAmount(first.refundableRemainder);
-          const b = bookingRepository.getBookingById(first.bookingId);
+      try {
+        const p = paymentRepository.getPaymentById(paymentId, user);
+        if (p) {
+          setPayment({ ...p });
+          setRefundAmount(p.refundableRemainder);
+          const b = bookingRepository.getBookingById(p.bookingId);
           setBooking(b || null);
         } else {
-          setPayment(null);
+          // Try finding by booking ID fallback
+          const paymentsForBooking = paymentRepository.listPaymentsByBooking(bookingId, user);
+          if (paymentsForBooking.length > 0) {
+            const first = paymentsForBooking[0];
+            setPayment({ ...first });
+            setRefundAmount(first.refundableRemainder);
+            const b = bookingRepository.getBookingById(first.bookingId);
+            setBooking(b || null);
+          } else {
+            setPayment(null);
+          }
         }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : "Unauthorized payment access.");
+        setPayment(null);
       }
     };
 
     loadData();
     const unsubscribe = paymentRepository.subscribe(loadData);
     return () => unsubscribe();
-  }, [paymentId, bookingId]);
+  }, [paymentId, bookingId, user]);
 
   if (payment === undefined) {
     return (
@@ -118,12 +123,15 @@ export default function PaymentDetailPage() {
 
     setIsSubmitting(true);
     try {
-      const refund = paymentRepository.initiateRefund({
-        paymentId: payment.id,
-        amount: refundAmount,
-        reason: refundReason.trim(),
-        requestedByRole: user?.role || "ADMIN",
-      });
+      const refund = paymentRepository.initiateRefund(
+        {
+          paymentId: payment.id,
+          amount: refundAmount,
+          reason: refundReason.trim(),
+          requestedByRole: user?.role || "ADMIN",
+        },
+        user,
+      );
 
       setSuccessMessage(
         `Refund of ${payment.currency} ${refund.amount.toLocaleString()} initiated successfully (ID: ${refund.id}). Authoritative payment balance reconciled.`,

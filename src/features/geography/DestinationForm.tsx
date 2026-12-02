@@ -47,13 +47,18 @@ export function DestinationForm({ initialData, isEdit = false }: DestinationForm
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    const list = geographyRepository.listCities();
-    setCities(list);
-    if (!cityId && list.length > 0) {
-      setCityId(list[0].id);
-      if (!timezone) setTimezone(list[0].timezone);
+    if (!user) return;
+    try {
+      const list = geographyRepository.listCities(user);
+      setCities(list);
+      if (!cityId && list.length > 0) {
+        setCityId(list[0].id);
+        if (!timezone) setTimezone(list[0].timezone);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Unable to load cities.");
     }
-  }, [cityId, timezone]);
+  }, [user, cityId, timezone]);
 
   const handleCityChange = (newCityId: string) => {
     setCityId(newCityId);

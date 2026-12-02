@@ -1,21 +1,25 @@
-import type {
-  AuthorizedActor,
-  CoverageContextType,
-  CreateCityInput,
-  CreateCountryInput,
-  CreateDestinationInput,
-  GeographicCoverageContext,
-  GeographicCoverageItem,
-  GeographyCity,
-  GeographyCountry,
-  GeographyDestination,
-  GeographyDirectoryItem,
-  GeographyFilterOptions,
-  UpdateCityInput,
-  UpdateCountryInput,
-  UpdateDestinationInput,
+import { serviceRepository } from "@/lib/mock/services";
+import { vendorRepository } from "@/lib/mock/vendors";
+import { hasEffectivePermission } from "@/lib/permissions/effective-permissions";
+import {
+  APPROVED_DESTINATION_TYPES,
+  type AuthorizedActor,
+  type CoverageContextType,
+  type CreateCityInput,
+  type CreateCountryInput,
+  type CreateDestinationInput,
+  type DestinationType,
+  type GeographicCoverageContext,
+  type GeographicCoverageItem,
+  type GeographyCity,
+  type GeographyCountry,
+  type GeographyDestination,
+  type GeographyDirectoryItem,
+  type GeographyFilterOptions,
+  type UpdateCityInput,
+  type UpdateCountryInput,
+  type UpdateDestinationInput,
 } from "@/types";
-import { hasCommandCenterPermission } from "@/types";
 
 export class GeographyValidationError extends Error {
   constructor(message: string) {
@@ -46,6 +50,31 @@ export class UnresolvedCoverageContractError extends Error {
       "UI-API-07: Geographic coverage assignment persistence pending backend contract resolution; save operations are non-functional.",
     );
     this.name = "UnresolvedCoverageContractError";
+  }
+}
+
+// Official ISO 3166-1 alpha-2 codes allowlist
+const APPROVED_ISO2_CODES = new Set(
+  "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split(
+    " ",
+  ),
+);
+
+export function isValidIso2CountryCode(code: unknown): code is string {
+  return typeof code === "string" && /^[A-Z]{2}$/.test(code) && APPROVED_ISO2_CODES.has(code);
+}
+
+export function isValidIanaTimezone(timezone: unknown): timezone is string {
+  if (typeof timezone !== "string") return false;
+  const tz = timezone.trim();
+  if (!tz) return false;
+  // Canonical IANA timezone format requires Region/City (or explicit UTC)
+  if (tz !== "UTC" && !tz.includes("/")) return false;
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -494,19 +523,9 @@ export class GeographyRepository {
   }
 
   public reset(): void {
-    this.countries = INITIAL_COUNTRIES.map((c) => ({
-      ...c,
-      localizedNames: { ...c.localizedNames },
-    }));
-    this.cities = INITIAL_CITIES.map((c) => ({
-      ...c,
-      localizedNames: { ...c.localizedNames },
-    }));
-    this.destinations = INITIAL_DESTINATIONS.map((d) => ({
-      ...d,
-      localizedNames: { ...d.localizedNames },
-      coordinates: d.coordinates ? { ...d.coordinates } : undefined,
-    }));
+    this.countries = structuredClone(INITIAL_COUNTRIES);
+    this.cities = structuredClone(INITIAL_CITIES);
+    this.destinations = structuredClone(INITIAL_DESTINATIONS);
     this.recalculateCounts();
   }
 
@@ -520,38 +539,145 @@ export class GeographyRepository {
     }
   }
 
-  private checkViewPermission(actor?: AuthorizedActor | null): void {
-    if (!actor) return;
-    if (
-      !hasCommandCenterPermission(actor.role, "view:dashboard") &&
-      !hasCommandCenterPermission(actor.role, "view:assets")
-    ) {
+  private requireAuthenticatedActor(actor?: AuthorizedActor | null): AuthorizedActor {
+    if (!actor || !actor.role) {
       throw new UnauthorizedGeographyAccessError(
-        "Actor does not possess permission to view geography resources.",
+        "Authentication required: Actor context missing for geography access.",
       );
+    }
+    if (actor.status && actor.status !== "ACTIVE") {
+      throw new UnauthorizedGeographyAccessError(
+        `Actor identity is "${actor.status}" and cannot access geography resources.`,
+      );
+    }
+    return actor;
+  }
+
+  private checkManagePermission(actor?: AuthorizedActor | null): AuthorizedActor {
+    const validActor = this.requireAuthenticatedActor(actor);
+    if (!hasEffectivePermission(validActor, "geography.manage")) {
+      throw new UnauthorizedGeographyAccessError(
+        `Actor "${validActor.name || validActor.role}" lacks effective permission "geography.manage" to manage geography configuration.`,
+      );
+    }
+    return validActor;
+  }
+
+  private validateSortOrder(sortOrder: unknown): number {
+    if (sortOrder === undefined) return 0;
+    if (typeof sortOrder !== "number" || !Number.isInteger(sortOrder) || sortOrder < 0) {
+      throw new GeographyValidationError("Sort order must be a non-negative integer.");
+    }
+    return sortOrder;
+  }
+
+  private validateActiveFlag(active: unknown): boolean {
+    if (typeof active !== "boolean") {
+      throw new GeographyValidationError("Active status must be a boolean.");
+    }
+    return active;
+  }
+
+  private validateCoordinates(coordinates?: { lat: number; lng: number }): void {
+    if (!coordinates) return;
+    if (
+      typeof coordinates.lat !== "number" ||
+      !Number.isFinite(coordinates.lat) ||
+      coordinates.lat < -90 ||
+      coordinates.lat > 90
+    ) {
+      throw new GeographyValidationError("Latitude must be a finite number between -90 and 90.");
+    }
+    if (
+      typeof coordinates.lng !== "number" ||
+      !Number.isFinite(coordinates.lng) ||
+      coordinates.lng < -180 ||
+      coordinates.lng > 180
+    ) {
+      throw new GeographyValidationError("Longitude must be a finite number between -180 and 180.");
     }
   }
 
-  private checkManagePermission(actor?: AuthorizedActor | null): void {
-    if (!actor) return;
-    if (
-      actor.role !== "SUPER_ADMIN" &&
-      actor.role !== "ADMIN" &&
-      !hasCommandCenterPermission(actor.role, "manage:assets")
-    ) {
-      throw new UnauthorizedGeographyAccessError(
-        "Actor does not possess administrative permission to manage geography resources.",
+  private validateLocalizedNames(
+    nameEn: string,
+    localizedNames?: { en?: string; fr?: string },
+  ): { en: string; fr: string } {
+    const en = (localizedNames?.en ?? nameEn).trim();
+    if (!en) {
+      throw new GeographyValidationError("Localized English name (en) is required.");
+    }
+    if (localizedNames?.fr !== undefined && !localizedNames.fr.trim()) {
+      throw new GeographyValidationError(
+        "Localized French name (fr) cannot be blank when provided.",
       );
     }
+    const fr = localizedNames?.fr?.trim() || en;
+    return { en, fr };
   }
 
-  // --- Countries ---
+  // --- Public / Operational Active Reference Projections ---
+
+  public listActiveCountries(actor?: AuthorizedActor | null): GeographyCountry[] {
+    this.requireAuthenticatedActor(actor);
+    return this.countries
+      .filter((c) => c.active)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((c) => structuredClone(c));
+  }
+
+  public listActiveCities(
+    actor?: AuthorizedActor | null,
+    options?: { countryId?: string },
+  ): GeographyCity[] {
+    this.requireAuthenticatedActor(actor);
+    const activeCountryIds = new Set(this.countries.filter((c) => c.active).map((c) => c.id));
+    return this.cities
+      .filter(
+        (c) =>
+          c.active &&
+          activeCountryIds.has(c.countryId) &&
+          (!options?.countryId || c.countryId === options.countryId),
+      )
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((c) => structuredClone(c));
+  }
+
+  public listActiveDestinations(
+    actor?: AuthorizedActor | null,
+    options?: { cityId?: string; countryId?: string },
+  ): GeographyDestination[] {
+    this.requireAuthenticatedActor(actor);
+    const activeCountryIds = new Set(this.countries.filter((c) => c.active).map((c) => c.id));
+    const activeCityIds = new Set(this.cities.filter((c) => c.active).map((c) => c.id));
+    return this.destinations
+      .filter(
+        (d) =>
+          d.active &&
+          activeCountryIds.has(d.countryId) &&
+          activeCityIds.has(d.cityId) &&
+          (!options?.countryId || d.countryId === options.countryId) &&
+          (!options?.cityId || d.cityId === options.cityId),
+      )
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((d) => structuredClone(d));
+  }
+
+  public getActiveDestinationById(id: string): GeographyDestination | null {
+    const dest = this.destinations.find((d) => d.id === id && d.active);
+    if (!dest) return null;
+    const city = this.cities.find((c) => c.id === dest.cityId && c.active);
+    const country = this.countries.find((cty) => cty.id === dest.countryId && cty.active);
+    if (!city || !country) return null;
+    return structuredClone(dest);
+  }
+
+  // --- Protected Management Queries (require geography.manage) ---
 
   public listCountries(
     actor?: AuthorizedActor | null,
     options?: { activeOnly?: boolean; search?: string },
   ): GeographyCountry[] {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     let result = [...this.countries];
     if (options?.activeOnly) {
       result = result.filter((c) => c.active);
@@ -566,23 +692,23 @@ export class GeographyRepository {
           c.localizedNames.fr.toLowerCase().includes(q),
       );
     }
-    return result.sort((a, b) => a.sortOrder - b.sortOrder);
+    return result.sort((a, b) => a.sortOrder - b.sortOrder).map((c) => structuredClone(c));
   }
 
   public getCountryById(id: string, actor?: AuthorizedActor | null): GeographyCountry | null {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     const country = this.countries.find((c) => c.id === id);
-    return country ? { ...country, localizedNames: { ...country.localizedNames } } : null;
+    return country ? structuredClone(country) : null;
   }
 
   public getCountryByIsoCode(
     isoCode: string,
     actor?: AuthorizedActor | null,
   ): GeographyCountry | null {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     const upper = isoCode.toUpperCase().trim();
     const country = this.countries.find((c) => c.isoCode === upper);
-    return country ? { ...country, localizedNames: { ...country.localizedNames } } : null;
+    return country ? structuredClone(country) : null;
   }
 
   public createCountry(
@@ -591,9 +717,11 @@ export class GeographyRepository {
   ): GeographyCountry {
     this.checkManagePermission(actor);
 
-    const isoCode = input.isoCode.toUpperCase().trim();
-    if (!isoCode || isoCode.length !== 2) {
-      throw new GeographyValidationError("ISO2 code must be exactly 2 uppercase characters.");
+    const isoCode = (input.isoCode || "").toUpperCase().trim();
+    if (!isValidIso2CountryCode(isoCode)) {
+      throw new GeographyValidationError(
+        `Invalid ISO2 country code "${input.isoCode}". Must be an approved 2-letter ISO 3166-1 alpha-2 code.`,
+      );
     }
     if (!input.name?.trim()) {
       throw new GeographyValidationError("Country name is required.");
@@ -601,21 +729,31 @@ export class GeographyRepository {
     if (this.countries.some((c) => c.isoCode === isoCode)) {
       throw new GeographyValidationError(`Country with ISO2 code '${isoCode}' already exists.`);
     }
+    if (this.countries.some((c) => c.name.toLowerCase() === input.name.trim().toLowerCase())) {
+      throw new GeographyValidationError(`Country '${input.name.trim()}' already exists.`);
+    }
+
+    const localizedNames = this.validateLocalizedNames(input.name, input.localizedNames);
+    const timezone = input.timezone?.trim() || "UTC";
+    if (!isValidIanaTimezone(timezone)) {
+      throw new GeographyValidationError(`Invalid canonical IANA timezone "${timezone}".`);
+    }
+    const sortOrder = this.validateSortOrder(
+      input.sortOrder !== undefined ? input.sortOrder : this.countries.length + 1,
+    );
+    const active = this.validateActiveFlag(input.active !== undefined ? input.active : true);
 
     const now = new Date().toISOString();
     const newCountry: GeographyCountry = {
       id: `geo_cty_${isoCode.toLowerCase()}`,
       isoCode,
-      name: input.name.trim(),
-      localizedNames: {
-        en: input.localizedNames?.en?.trim() || input.name.trim(),
-        fr: input.localizedNames?.fr?.trim() || input.name.trim(),
-      },
-      timezone: input.timezone?.trim() || "UTC",
+      name: localizedNames.en,
+      localizedNames,
+      timezone,
       currency: input.currency?.toUpperCase().trim() || "EUR",
       phoneCode: input.phoneCode?.trim(),
-      sortOrder: input.sortOrder !== undefined ? input.sortOrder : this.countries.length + 1,
-      active: input.active !== undefined ? input.active : true,
+      sortOrder,
+      active,
       cityCount: 0,
       destinationCount: 0,
       version: 1,
@@ -623,9 +761,9 @@ export class GeographyRepository {
       updatedAt: now,
     };
 
-    this.countries.push(newCountry);
+    this.countries.push(structuredClone(newCountry));
     this.recalculateCounts();
-    return { ...newCountry, localizedNames: { ...newCountry.localizedNames } };
+    return structuredClone(newCountry);
   }
 
   public updateCountry(
@@ -641,61 +779,86 @@ export class GeographyRepository {
     }
 
     const existing = this.countries[countryIndex];
-    if (input.version !== existing.version) {
+    if (typeof input.version !== "number" || input.version !== existing.version) {
       throw new StaleGeographyVersionConflictError(input.version, existing.version);
     }
 
-    if (input.isoCode) {
+    const candidate = structuredClone(existing);
+
+    if (input.isoCode !== undefined) {
       const isoCode = input.isoCode.toUpperCase().trim();
-      if (isoCode.length !== 2) {
-        throw new GeographyValidationError("ISO2 code must be exactly 2 uppercase characters.");
+      if (!isValidIso2CountryCode(isoCode)) {
+        throw new GeographyValidationError(
+          `Invalid ISO2 country code "${input.isoCode}". Must be an approved 2-letter ISO 3166-1 alpha-2 code.`,
+        );
       }
       if (this.countries.some((c) => c.id !== id && c.isoCode === isoCode)) {
         throw new GeographyValidationError(`Country with ISO2 code '${isoCode}' already exists.`);
       }
-      existing.isoCode = isoCode;
+      candidate.isoCode = isoCode;
     }
 
     if (input.name !== undefined) {
       if (!input.name.trim()) {
         throw new GeographyValidationError("Country name cannot be empty.");
       }
-      existing.name = input.name.trim();
+      if (
+        this.countries.some(
+          (c) => c.id !== id && c.name.toLowerCase() === input.name?.trim().toLowerCase(),
+        )
+      ) {
+        throw new GeographyValidationError(`Country '${input.name.trim()}' already exists.`);
+      }
+      candidate.name = input.name.trim();
     }
 
-    if (input.localizedNames) {
-      existing.localizedNames = {
-        en: input.localizedNames.en?.trim() || existing.localizedNames.en,
-        fr: input.localizedNames.fr?.trim() || existing.localizedNames.fr,
-      };
+    if (input.localizedNames !== undefined) {
+      candidate.localizedNames = this.validateLocalizedNames(candidate.name, input.localizedNames);
+      candidate.name = candidate.localizedNames.en;
     }
 
-    if (input.timezone !== undefined) existing.timezone = input.timezone.trim() || undefined;
-    if (input.currency !== undefined)
-      existing.currency = input.currency.toUpperCase().trim() || undefined;
-    if (input.phoneCode !== undefined) existing.phoneCode = input.phoneCode.trim() || undefined;
-    if (input.sortOrder !== undefined) existing.sortOrder = input.sortOrder;
-    if (input.active !== undefined) existing.active = input.active;
+    if (input.timezone !== undefined) {
+      const tz = input.timezone.trim();
+      if (!isValidIanaTimezone(tz)) {
+        throw new GeographyValidationError(`Invalid canonical IANA timezone "${input.timezone}".`);
+      }
+      candidate.timezone = tz;
+    }
 
-    existing.version += 1;
-    existing.updatedAt = new Date().toISOString();
+    if (input.currency !== undefined) {
+      candidate.currency = input.currency.toUpperCase().trim() || undefined;
+    }
+    if (input.phoneCode !== undefined) {
+      candidate.phoneCode = input.phoneCode.trim() || undefined;
+    }
+    if (input.sortOrder !== undefined) {
+      candidate.sortOrder = this.validateSortOrder(input.sortOrder);
+    }
+    if (input.active !== undefined) {
+      candidate.active = this.validateActiveFlag(input.active);
+    }
 
-    // Propagate country name to child cities and destinations
+    candidate.version += 1;
+    candidate.updatedAt = new Date().toISOString();
+
+    // Commit atomically after all validations pass
+    this.countries[countryIndex] = candidate;
+
     for (const city of this.cities) {
       if (city.countryId === id) {
-        city.countryName = existing.name;
-        city.countryIsoCode = existing.isoCode;
+        city.countryName = candidate.name;
+        city.countryIsoCode = candidate.isoCode;
       }
     }
     for (const dest of this.destinations) {
       if (dest.countryId === id) {
-        dest.countryName = existing.name;
-        dest.countryIsoCode = existing.isoCode;
+        dest.countryName = candidate.name;
+        dest.countryIsoCode = candidate.isoCode;
       }
     }
 
     this.recalculateCounts();
-    return { ...existing, localizedNames: { ...existing.localizedNames } };
+    return structuredClone(candidate);
   }
 
   // --- Cities ---
@@ -704,7 +867,7 @@ export class GeographyRepository {
     actor?: AuthorizedActor | null,
     options?: { countryId?: string; activeOnly?: boolean; search?: string },
   ): GeographyCity[] {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     let result = [...this.cities];
     if (options?.countryId && options.countryId !== "ALL") {
       result = result.filter((c) => c.countryId === options.countryId);
@@ -721,13 +884,13 @@ export class GeographyRepository {
           c.timezone.toLowerCase().includes(q),
       );
     }
-    return result.sort((a, b) => a.sortOrder - b.sortOrder);
+    return result.sort((a, b) => a.sortOrder - b.sortOrder).map((c) => structuredClone(c));
   }
 
   public getCityById(id: string, actor?: AuthorizedActor | null): GeographyCity | null {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     const city = this.cities.find((c) => c.id === id);
-    return city ? { ...city, localizedNames: { ...city.localizedNames } } : null;
+    return city ? structuredClone(city) : null;
   }
 
   public createCity(input: CreateCityInput, actor?: AuthorizedActor | null): GeographyCity {
@@ -743,12 +906,34 @@ export class GeographyRepository {
     if (!input.name?.trim()) {
       throw new GeographyValidationError("City name is required.");
     }
-    if (!input.timezone?.trim()) {
-      throw new GeographyValidationError("Timezone (IANA identifier) is required for city.");
+    const localizedNames = this.validateLocalizedNames(input.name, input.localizedNames);
+
+    // Duplicate city per country check (SRS / ERD UNIQUE(country_id, lower(name_i18n->>'en')))
+    if (
+      this.cities.some(
+        (c) =>
+          c.countryId === country.id &&
+          c.localizedNames.en.toLowerCase() === localizedNames.en.toLowerCase(),
+      )
+    ) {
+      throw new GeographyValidationError(
+        `City '${localizedNames.en}' already exists in country '${country.name}'.`,
+      );
     }
 
+    if (!isValidIanaTimezone(input.timezone)) {
+      throw new GeographyValidationError(
+        `Invalid canonical IANA timezone identifier '${input.timezone}' for city.`,
+      );
+    }
+
+    const sortOrder = this.validateSortOrder(
+      input.sortOrder !== undefined ? input.sortOrder : this.cities.length + 1,
+    );
+    const active = this.validateActiveFlag(input.active !== undefined ? input.active : true);
+
     const now = new Date().toISOString();
-    const citySlug = input.name
+    const citySlug = localizedNames.en
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "");
@@ -757,23 +942,20 @@ export class GeographyRepository {
       countryId: country.id,
       countryName: country.name,
       countryIsoCode: country.isoCode,
-      name: input.name.trim(),
-      localizedNames: {
-        en: input.localizedNames?.en?.trim() || input.name.trim(),
-        fr: input.localizedNames?.fr?.trim() || input.name.trim(),
-      },
+      name: localizedNames.en,
+      localizedNames,
       timezone: input.timezone.trim(),
-      sortOrder: input.sortOrder !== undefined ? input.sortOrder : this.cities.length + 1,
-      active: input.active !== undefined ? input.active : true,
+      sortOrder,
+      active,
       destinationCount: 0,
       version: 1,
       createdAt: now,
       updatedAt: now,
     };
 
-    this.cities.push(newCity);
+    this.cities.push(structuredClone(newCity));
     this.recalculateCounts();
-    return { ...newCity, localizedNames: { ...newCity.localizedNames } };
+    return structuredClone(newCity);
   }
 
   public updateCity(
@@ -789,59 +971,76 @@ export class GeographyRepository {
     }
 
     const existing = this.cities[cityIndex];
-    if (input.version !== existing.version) {
+    if (typeof input.version !== "number" || input.version !== existing.version) {
       throw new StaleGeographyVersionConflictError(input.version, existing.version);
     }
 
+    // Do not silently move historical cities into another country
     if (input.countryId && input.countryId !== existing.countryId) {
-      const country = this.countries.find((c) => c.id === input.countryId);
-      if (!country) {
-        throw new GeographyValidationError(`Target country '${input.countryId}' does not exist.`);
-      }
-      existing.countryId = country.id;
-      existing.countryName = country.name;
-      existing.countryIsoCode = country.isoCode;
+      throw new GeographyValidationError(
+        "Reassigning an existing city to a different country is prohibited to preserve historical geography integrity.",
+      );
     }
+
+    const candidate = structuredClone(existing);
 
     if (input.name !== undefined) {
       if (!input.name.trim()) {
         throw new GeographyValidationError("City name cannot be empty.");
       }
-      existing.name = input.name.trim();
+      candidate.name = input.name.trim();
     }
 
-    if (input.localizedNames) {
-      existing.localizedNames = {
-        en: input.localizedNames.en?.trim() || existing.localizedNames.en,
-        fr: input.localizedNames.fr?.trim() || existing.localizedNames.fr,
-      };
+    if (input.localizedNames !== undefined) {
+      candidate.localizedNames = this.validateLocalizedNames(candidate.name, input.localizedNames);
+      candidate.name = candidate.localizedNames.en;
+    } else if (input.name !== undefined) {
+      candidate.localizedNames.en = candidate.name;
+    }
+
+    // Check duplicate city name within same country
+    if (
+      this.cities.some(
+        (c) =>
+          c.id !== id &&
+          c.countryId === candidate.countryId &&
+          c.localizedNames.en.toLowerCase() === candidate.localizedNames.en.toLowerCase(),
+      )
+    ) {
+      throw new GeographyValidationError(
+        `City '${candidate.localizedNames.en}' already exists in country '${candidate.countryName}'.`,
+      );
     }
 
     if (input.timezone !== undefined) {
-      if (!input.timezone.trim()) {
-        throw new GeographyValidationError("City timezone cannot be empty.");
+      if (!isValidIanaTimezone(input.timezone)) {
+        throw new GeographyValidationError(
+          `Invalid canonical IANA timezone '${input.timezone}' for city.`,
+        );
       }
-      existing.timezone = input.timezone.trim();
+      candidate.timezone = input.timezone.trim();
     }
 
-    if (input.sortOrder !== undefined) existing.sortOrder = input.sortOrder;
-    if (input.active !== undefined) existing.active = input.active;
+    if (input.sortOrder !== undefined) {
+      candidate.sortOrder = this.validateSortOrder(input.sortOrder);
+    }
+    if (input.active !== undefined) {
+      candidate.active = this.validateActiveFlag(input.active);
+    }
 
-    existing.version += 1;
-    existing.updatedAt = new Date().toISOString();
+    candidate.version += 1;
+    candidate.updatedAt = new Date().toISOString();
 
-    // Propagate changes to child destinations
+    this.cities[cityIndex] = candidate;
+
     for (const dest of this.destinations) {
       if (dest.cityId === id) {
-        dest.cityName = existing.name;
-        dest.countryId = existing.countryId;
-        dest.countryName = existing.countryName;
-        dest.countryIsoCode = existing.countryIsoCode;
+        dest.cityName = candidate.name;
       }
     }
 
     this.recalculateCounts();
-    return { ...existing, localizedNames: { ...existing.localizedNames } };
+    return structuredClone(candidate);
   }
 
   // --- Destinations ---
@@ -850,7 +1049,7 @@ export class GeographyRepository {
     actor?: AuthorizedActor | null,
     options?: { cityId?: string; countryId?: string; activeOnly?: boolean; search?: string },
   ): GeographyDestination[] {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     let result = [...this.destinations];
     if (options?.countryId && options.countryId !== "ALL") {
       result = result.filter((d) => d.countryId === options.countryId);
@@ -872,16 +1071,16 @@ export class GeographyRepository {
           d.slug.toLowerCase().includes(q),
       );
     }
-    return result.sort((a, b) => a.sortOrder - b.sortOrder);
+    return result.sort((a, b) => a.sortOrder - b.sortOrder).map((d) => structuredClone(d));
   }
 
   public getDestinationById(
     id: string,
     actor?: AuthorizedActor | null,
   ): GeographyDestination | null {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
     const dest = this.destinations.find((d) => d.id === id);
-    return dest ? { ...dest, localizedNames: { ...dest.localizedNames } } : null;
+    return dest ? structuredClone(dest) : null;
   }
 
   public createDestination(
@@ -901,12 +1100,44 @@ export class GeographyRepository {
       throw new GeographyValidationError("Destination name is required.");
     }
 
-    const slug =
+    const localizedNames = this.validateLocalizedNames(input.name, input.localizedNames);
+
+    const destType: DestinationType = input.type || "DISTRICT";
+    if (!APPROVED_DESTINATION_TYPES.includes(destType)) {
+      throw new GeographyValidationError(`Invalid destination type '${String(input.type)}'.`);
+    }
+
+    const timezone = input.timezone?.trim() || city.timezone;
+    if (!isValidIanaTimezone(timezone)) {
+      throw new GeographyValidationError(`Invalid canonical IANA timezone '${timezone}'.`);
+    }
+
+    this.validateCoordinates(input.coordinates);
+    const sortOrder = this.validateSortOrder(
+      input.sortOrder !== undefined ? input.sortOrder : this.destinations.length + 1,
+    );
+    const active = this.validateActiveFlag(input.active !== undefined ? input.active : true);
+
+    const slug = (
       input.slug?.trim() ||
-      input.name
+      localizedNames.en
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
-        .replace(/(^-|-$)/g, "");
+        .replace(/(^-|-$)/g, "")
+    ).toLowerCase();
+
+    if (
+      this.destinations.some(
+        (d) =>
+          (d.cityId === city.id &&
+            d.localizedNames.en.toLowerCase() === localizedNames.en.toLowerCase()) ||
+          d.slug === slug,
+      )
+    ) {
+      throw new GeographyValidationError(
+        `Duplicate destination '${localizedNames.en}' or slug '${slug}' in city '${city.name}'.`,
+      );
+    }
 
     const now = new Date().toISOString();
     const newDest: GeographyDestination = {
@@ -916,25 +1147,22 @@ export class GeographyRepository {
       countryIsoCode: city.countryIsoCode,
       cityId: city.id,
       cityName: city.name,
-      name: input.name.trim(),
+      name: localizedNames.en,
       slug,
-      type: input.type || "DISTRICT",
-      timezone: input.timezone?.trim() || city.timezone,
-      localizedNames: {
-        en: input.localizedNames?.en?.trim() || input.name.trim(),
-        fr: input.localizedNames?.fr?.trim() || input.name.trim(),
-      },
-      coordinates: input.coordinates,
-      sortOrder: input.sortOrder !== undefined ? input.sortOrder : this.destinations.length + 1,
-      active: input.active !== undefined ? input.active : true,
+      type: destType,
+      timezone,
+      localizedNames,
+      coordinates: input.coordinates ? structuredClone(input.coordinates) : undefined,
+      sortOrder,
+      active,
       version: 1,
       createdAt: now,
       updatedAt: now,
     };
 
-    this.destinations.push(newDest);
+    this.destinations.push(structuredClone(newDest));
     this.recalculateCounts();
-    return { ...newDest, localizedNames: { ...newDest.localizedNames } };
+    return structuredClone(newDest);
   }
 
   public updateDestination(
@@ -950,58 +1178,91 @@ export class GeographyRepository {
     }
 
     const existing = this.destinations[destIndex];
-    if (input.version !== existing.version) {
+    if (typeof input.version !== "number" || input.version !== existing.version) {
       throw new StaleGeographyVersionConflictError(input.version, existing.version);
     }
 
+    // Do not silently move historical destinations into another city
     if (input.cityId && input.cityId !== existing.cityId) {
-      const city = this.cities.find((c) => c.id === input.cityId);
-      if (!city) {
-        throw new GeographyValidationError(`Target city '${input.cityId}' does not exist.`);
-      }
-      existing.cityId = city.id;
-      existing.cityName = city.name;
-      existing.countryId = city.countryId;
-      existing.countryName = city.countryName;
-      existing.countryIsoCode = city.countryIsoCode;
+      throw new GeographyValidationError(
+        "Reassigning an existing destination to a different city is prohibited to preserve historical geography integrity.",
+      );
     }
+
+    const candidate = structuredClone(existing);
 
     if (input.name !== undefined) {
       if (!input.name.trim()) {
         throw new GeographyValidationError("Destination name cannot be empty.");
       }
-      existing.name = input.name.trim();
+      candidate.name = input.name.trim();
     }
 
-    if (input.slug?.trim()) {
-      existing.slug = input.slug
+    if (input.localizedNames !== undefined) {
+      candidate.localizedNames = this.validateLocalizedNames(candidate.name, input.localizedNames);
+      candidate.name = candidate.localizedNames.en;
+    } else if (input.name !== undefined) {
+      candidate.localizedNames.en = candidate.name;
+    }
+
+    if (input.slug !== undefined) {
+      const normalizedSlug = input.slug
         .trim()
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-");
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/(^-|-$)/g, "");
+      if (!normalizedSlug) {
+        throw new GeographyValidationError("Destination slug cannot be empty.");
+      }
+      candidate.slug = normalizedSlug;
     }
 
-    if (input.type !== undefined) existing.type = input.type;
+    if (
+      this.destinations.some(
+        (d) =>
+          d.id !== id &&
+          ((d.cityId === candidate.cityId &&
+            d.localizedNames.en.toLowerCase() === candidate.localizedNames.en.toLowerCase()) ||
+            d.slug === candidate.slug),
+      )
+    ) {
+      throw new GeographyValidationError(
+        `Duplicate destination '${candidate.localizedNames.en}' or slug '${candidate.slug}'.`,
+      );
+    }
 
-    if (input.localizedNames) {
-      existing.localizedNames = {
-        en: input.localizedNames.en?.trim() || existing.localizedNames.en,
-        fr: input.localizedNames.fr?.trim() || existing.localizedNames.fr,
-      };
+    if (input.type !== undefined) {
+      if (!APPROVED_DESTINATION_TYPES.includes(input.type)) {
+        throw new GeographyValidationError(`Invalid destination type '${String(input.type)}'.`);
+      }
+      candidate.type = input.type;
     }
 
     if (input.timezone !== undefined) {
-      existing.timezone = input.timezone.trim() || existing.timezone;
+      const tz = input.timezone.trim();
+      if (!isValidIanaTimezone(tz)) {
+        throw new GeographyValidationError(`Invalid canonical IANA timezone '${tz}'.`);
+      }
+      candidate.timezone = tz;
     }
 
-    if (input.coordinates !== undefined) existing.coordinates = input.coordinates;
-    if (input.sortOrder !== undefined) existing.sortOrder = input.sortOrder;
-    if (input.active !== undefined) existing.active = input.active;
+    if (input.coordinates !== undefined) {
+      this.validateCoordinates(input.coordinates);
+      candidate.coordinates = structuredClone(input.coordinates);
+    }
+    if (input.sortOrder !== undefined) {
+      candidate.sortOrder = this.validateSortOrder(input.sortOrder);
+    }
+    if (input.active !== undefined) {
+      candidate.active = this.validateActiveFlag(input.active);
+    }
 
-    existing.version += 1;
-    existing.updatedAt = new Date().toISOString();
+    candidate.version += 1;
+    candidate.updatedAt = new Date().toISOString();
 
+    this.destinations[destIndex] = candidate;
     this.recalculateCounts();
-    return { ...existing, localizedNames: { ...existing.localizedNames } };
+    return structuredClone(candidate);
   }
 
   // --- Directory Aggregate (For CC-GEO-01 Table) ---
@@ -1010,9 +1271,8 @@ export class GeographyRepository {
     actor?: AuthorizedActor | null,
     options?: GeographyFilterOptions,
   ): { items: GeographyDirectoryItem[]; total: number } {
-    this.checkViewPermission(actor);
+    this.checkManagePermission(actor);
 
-    // Build flat row list per Destination (matching CC-GEO-01 layout)
     let items: GeographyDirectoryItem[] = this.destinations.map((d) => ({
       id: d.id,
       countryId: d.countryId,
@@ -1029,27 +1289,18 @@ export class GeographyRepository {
       itemType: "DESTINATION",
     }));
 
-    // Filter by country
     if (options?.countryId && options.countryId !== "ALL") {
       items = items.filter((i) => i.countryId === options.countryId);
     }
-
-    // Filter by city
     if (options?.cityId && options.cityId !== "ALL") {
       items = items.filter((i) => i.cityId === options.cityId);
     }
-
-    // Filter by destination
     if (options?.destinationId && options.destinationId !== "ALL") {
       items = items.filter((i) => i.destinationId === options.destinationId);
     }
-
-    // Filter by active status
     if (options?.active !== undefined && options.active !== "ALL") {
       items = items.filter((i) => i.active === options.active);
     }
-
-    // Filter by search string
     if (options?.search) {
       const q = options.search.toLowerCase().trim();
       items = items.filter(
@@ -1062,7 +1313,6 @@ export class GeographyRepository {
       );
     }
 
-    // Sort
     const sortBy = options?.sortBy || "sortOrder";
     const sortOrder = options?.sortOrder || "asc";
     items.sort((a, b) => {
@@ -1079,29 +1329,84 @@ export class GeographyRepository {
     const total = items.length;
     const page = options?.page || 1;
     const pageSize = options?.pageSize || 10;
-    const paginated = items.slice((page - 1) * pageSize, page * pageSize);
+    const paginated = items
+      .slice((page - 1) * pageSize, page * pageSize)
+      .map((i) => structuredClone(i));
 
     return { items: paginated, total };
   }
 
-  // --- CC-GEO-05: Coverage Context & Assignment ---
+  // --- CC-GEO-05: UI-API-07 Structural Coverage Assignment Context ---
 
+  /**
+   * Resolves coverage inspection for an explicitly verified invoking Service or Vendor context.
+   * Preserves UI-API-07 boundary: never fabricates coverage statuses ("Full"/"Partial")
+   * and never substitutes hardcoded fallback entities.
+   */
   public getCoverageAssignment(
     contextType: CoverageContextType,
     entityId: string,
     actor?: AuthorizedActor | null,
   ): GeographicCoverageContext {
-    this.checkViewPermission(actor);
+    const validActor = this.requireAuthenticatedActor(actor);
 
-    // Map all destinations to a default coverage view
-    const coverages: GeographicCoverageItem[] = this.destinations.map((d, index) => {
-      let intendedCoverage: "Full" | "Partial" | "Standard" | "Excluded" = "Standard";
-      if (index === 0 || index === 1) intendedCoverage = "Full";
-      else if (index === 2) intendedCoverage = "Partial";
-      else if (index === 3) intendedCoverage = "Full";
-      else if (index >= 4) intendedCoverage = "Standard";
+    if (contextType !== "SERVICE" && contextType !== "VENDOR") {
+      throw new GeographyValidationError(`Unsupported coverage context type "${contextType}".`);
+    }
+    if (!entityId || !entityId.trim()) {
+      throw new GeographyValidationError("An explicit invoking entityId is required.");
+    }
 
-      return {
+    const cleanId = entityId.trim();
+    let entityName = "";
+
+    if (contextType === "SERVICE") {
+      const canInspectService =
+        hasEffectivePermission(validActor, "geography.manage") ||
+        hasEffectivePermission(validActor, "catalog.view") ||
+        hasEffectivePermission(validActor, "catalog.manage");
+      if (!canInspectService) {
+        throw new UnauthorizedGeographyAccessError(
+          "Unauthorized: Actor lacks permission to inspect service geographic coverage.",
+        );
+      }
+      const service = serviceRepository.getServiceById(cleanId);
+      if (!service) {
+        throw new GeographyValidationError(`Invoking service "${cleanId}" was not found.`);
+      }
+      entityName = service.name;
+    } else {
+      // VENDOR context
+      if (validActor.role === "VENDOR") {
+        if (!validActor.vendorId || validActor.vendorId.toLowerCase() !== cleanId.toLowerCase()) {
+          throw new UnauthorizedGeographyAccessError(
+            "Unauthorized: Cross-vendor geographic coverage access is prohibited.",
+          );
+        }
+      } else if (
+        !hasEffectivePermission(validActor, "geography.manage") &&
+        !hasEffectivePermission(validActor, "vendor.view")
+      ) {
+        throw new UnauthorizedGeographyAccessError(
+          "Unauthorized: Actor lacks permission to inspect vendor geographic coverage.",
+        );
+      }
+
+      const vendor = vendorRepository.getVendorById(validActor, cleanId);
+      if (!vendor) {
+        throw new GeographyValidationError(`Invoking vendor "${cleanId}" was not found.`);
+      }
+      entityName = vendor.displayName;
+    }
+
+    // List active geographic reference rows with honest unresolved coverage (no fabrication!)
+    const activeCountryIds = new Set(this.countries.filter((c) => c.active).map((c) => c.id));
+    const activeCityIds = new Set(this.cities.filter((c) => c.active).map((c) => c.id));
+
+    const coverages: GeographicCoverageItem[] = this.destinations
+      .filter((d) => d.active && activeCountryIds.has(d.countryId) && activeCityIds.has(d.cityId))
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((d) => ({
         id: `cov_${d.id}`,
         countryId: d.countryId,
         countryName: d.countryName,
@@ -1110,28 +1415,22 @@ export class GeographyRepository {
         cityName: d.cityName,
         destinationId: d.id,
         destinationName: d.name,
-        activeContext: d.active ? "Active" : "Inactive",
-        intendedCoverage,
-      };
-    });
+        activeContext: "Active Reference",
+        intendedCoverage: "Unresolved (UI-API-07)",
+      }));
 
-    return {
+    return structuredClone({
       contextType,
-      entityId,
-      entityName:
-        entityId === "srv_aviation_01"
-          ? "Private Jet Charter · Europe"
-          : entityId === "ven_01"
-            ? "Monaco Luxury Aviation Ltd."
-            : `Selected ${contextType === "SERVICE" ? "Service" : "Vendor"} (${entityId})`,
+      entityId: cleanId,
+      entityName,
       coverages,
-    };
+    });
   }
 
   /**
    * UI-API-07 Architectural Boundary:
    * Backend persistence contract for coverage assignment is unresolved.
-   * Attempting to call this mutation throws an UnresolvedCoverageContractError.
+   * Requires authorized actor check and always rejects mutation attempts without side effects.
    */
   public saveCoverageAssignment(
     _context: GeographicCoverageContext,

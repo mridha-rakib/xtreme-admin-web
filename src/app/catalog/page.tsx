@@ -11,6 +11,7 @@ import React, { useEffect, useState } from "react";
 export default function CatalogDirectoryPage() {
   const { user } = useSession();
   const [categories, setCategories] = useState<CatalogCategory[]>([]);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const [parentFilter, setParentFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [languageFilter, setLanguageFilter] = useState<"ALL" | "en" | "fr">("ALL");
@@ -23,28 +24,39 @@ export default function CatalogDirectoryPage() {
 
   useEffect(() => {
     const loadCategories = () => {
-      const activeParam = statusFilter === "ALL" ? undefined : statusFilter === "ACTIVE";
-      const data = catalogRepository.listCategories({
-        parentId: parentFilter,
-        active: activeParam,
-        language: languageFilter,
-        sort: sortOption,
-        search: searchQuery.trim() || undefined,
-      });
-      setCategories(data);
+      if (!user) {
+        setCategories([]);
+        return;
+      }
+      try {
+        const activeParam = statusFilter === "ALL" ? undefined : statusFilter === "ACTIVE";
+        const data = catalogRepository.listCategories(user, {
+          parentId: parentFilter,
+          active: activeParam,
+          language: languageFilter,
+          sort: sortOption,
+          search: searchQuery.trim() || undefined,
+        });
+        setCategories(data);
+        setAccessError(null);
+      } catch (err) {
+        setCategories([]);
+        setAccessError(err instanceof Error ? err.message : "Access restricted.");
+      }
     };
 
     loadCategories();
     const unsubscribe = catalogRepository.subscribe(loadCategories);
     return () => unsubscribe();
-  }, [parentFilter, statusFilter, languageFilter, sortOption, searchQuery]);
+  }, [user, parentFilter, statusFilter, languageFilter, sortOption, searchQuery]);
 
   const handleToggleActive = (catId: string, currentActive: boolean) => {
     if (!user) return;
     try {
       catalogRepository.toggleCategoryActive(user, catId, !currentActive);
-    } catch {
-      // Ignore or log
+      setAccessError(null);
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : "Action restricted.");
     }
   };
 
@@ -79,6 +91,15 @@ export default function CatalogDirectoryPage() {
 
         {/* Catalog Navigation Tabs */}
         <CatalogNavigationTabs />
+
+        {accessError && (
+          <div
+            role="alert"
+            className="mb-4 p-4 rounded-xl bg-[#FEECEC] border border-[#FCA5A5] text-sm text-[#991B1B]"
+          >
+            {accessError}
+          </div>
+        )}
 
         {/* Filters Toolbar */}
         <div className="bg-white border border-[#DDD8CF] rounded-xl p-4 shadow-sm mb-6 space-y-3">

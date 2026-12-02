@@ -80,6 +80,7 @@ export interface Booking {
   serviceId: string;
   serviceName: string;
   serviceCategory: ServiceCategory;
+  vendorId?: string;
   vendorServiceId: string;
   vendorServiceName: string;
 
@@ -122,6 +123,7 @@ export interface CreateBookingParams {
   serviceId: string;
   vendorServiceId: string;
   tripId?: string;
+  destinationId?: string;
   destination: string;
   schedule: string;
   dynamicFields: Record<string, string>;

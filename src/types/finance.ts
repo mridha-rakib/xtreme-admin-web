@@ -38,6 +38,7 @@ export interface VendorPayableFilterOptions {
   search?: string;
   status?: PayableStatus | "ALL";
   vendorId?: string;
+  bookingId?: string;
 }
 
 export interface FinancialSummaryMetrics {

@@ -2,6 +2,7 @@
 
 import { MOCK_PERSONAS, VENDOR_B_PERSONA, useSession } from "@/lib/auth/session";
 import { assetRepository } from "@/lib/mock/assets";
+import { assignmentRepository } from "@/lib/mock/assignments";
 import { availabilityRepository } from "@/lib/mock/availability";
 import { availabilityExceptionRepository } from "@/lib/mock/availability-exceptions";
 import { availabilitySlotRepository } from "@/lib/mock/availability-slots";
@@ -13,6 +14,8 @@ import { customerPriceRepository } from "@/lib/mock/customer-prices";
 import { customerRepository } from "@/lib/mock/customers";
 import { fxRateRepository } from "@/lib/mock/fx-rates";
 import { geographyRepository } from "@/lib/mock/geography";
+import { notificationRepository } from "@/lib/mock/notifications";
+import { operationalUserRepository } from "@/lib/mock/operational-users";
 import { paymentRepository } from "@/lib/mock/payments";
 import { serviceCustomFieldRepository } from "@/lib/mock/service-custom-fields";
 import { serviceRepository } from "@/lib/mock/services";
@@ -67,9 +70,12 @@ export default function QAEnvironmentHub() {
     serviceRepository.resetDefaults();
     serviceCustomFieldRepository.resetDefaults();
     geographyRepository.reset();
+    assignmentRepository.resetDefaults();
+    notificationRepository.resetDefaults();
+    operationalUserRepository.resetDefaults();
     setIsSimulatedFailure(false);
     setStatusMessage(
-      "Customer, Booking, Payment, Trip, Concierge, Vendor, Asset, Availability, Pricing, Payables, FX, Catalog, Services, and Custom Field repositories reset to initial deterministic state",
+      "Customer, Booking, Payment, Trip, Concierge, Vendor, Asset, Availability, Pricing, Payables, FX, Catalog, Services, Custom Fields, Geography, Assignments, Notifications, and Access repositories reset to initial deterministic state",
     );
   };
 

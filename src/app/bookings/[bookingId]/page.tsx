@@ -6,7 +6,6 @@ import type { Booking } from "@/types/booking";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import type React from "react";
 import { useEffect, useState } from "react";
 
 export default function BookingDetailPage() {
@@ -18,8 +17,6 @@ export default function BookingDetailPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [showAssignModal, setShowAssignModal] = useState(false);
-  const [assigneeName, setAssigneeName] = useState("Elena Rostova");
   const [showPaymentNotice, setShowPaymentNotice] = useState(false);
 
   useEffect(() => {
@@ -102,19 +99,6 @@ export default function BookingDetailPage() {
       }
     } finally {
       setIsProcessing(false);
-    }
-  };
-
-  const handleAssign = (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    const updated = bookingRepository.getBookingById(booking.id);
-    if (updated) {
-      updated.assignmentStatus = "ASSIGNED";
-      updated.assignedStaffName = assigneeName;
-      bookingRepository.confirmBooking(booking.id, booking.version);
-      setShowAssignModal(false);
-      setSuccessMessage(`Assignment created for ${assigneeName}.`);
     }
   };
 
@@ -475,13 +459,12 @@ export default function BookingDetailPage() {
           </Link>
 
           {/* Create assignment button */}
-          <button
-            type="button"
-            onClick={() => setShowAssignModal(true)}
-            className="h-[48px] px-[20px] bg-white hover:bg-[#FAF8F4] border border-[#A6A19A] rounded-[12px] text-[#0B0C0E] text-[14px] font-semibold transition-colors cursor-pointer"
+          <Link
+            href={`/assignments/create?bookingId=${booking.id}`}
+            className="h-[48px] px-[20px] bg-white hover:bg-[#FAF8F4] border border-[#A6A19A] rounded-[12px] text-[#0B0C0E] text-[14px] font-semibold flex items-center justify-center transition-colors cursor-pointer"
           >
             Create assignment
-          </button>
+          </Link>
 
           {/* Payment / refund */}
           <Link
@@ -540,57 +523,6 @@ export default function BookingDetailPage() {
                 </button>
               </div>
             </div>
-          </div>
-        )}
-
-        {/* Create Assignment Modal */}
-        {showAssignModal && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs"
-          >
-            <form
-              onSubmit={handleAssign}
-              className="w-full max-w-md bg-white border border-[#DDD8CF] rounded-xl shadow-modal p-6"
-            >
-              <h3 className="text-base font-bold text-[#0B0C0E] pb-3 border-b border-[#DDD8CF]">
-                Assign Operations Lead
-              </h3>
-              <div className="py-4 space-y-3">
-                <label
-                  htmlFor="assignee-select"
-                  className="block text-xs font-semibold text-[#0B0C0E]"
-                >
-                  Select Operations Staff
-                </label>
-                <select
-                  id="assignee-select"
-                  value={assigneeName}
-                  onChange={(e) => setAssigneeName(e.target.value)}
-                  className="w-full h-10 px-3 bg-white border border-[#DDD8CF] rounded-md text-sm text-[#0B0C0E]"
-                >
-                  <option value="Elena Rostova">Elena Rostova (VIP Concierge)</option>
-                  <option value="Marcus Reynolds">Marcus Reynolds (Operations Lead)</option>
-                  <option value="Chef Antoine Dupont">Chef Antoine Dupont (Culinary)</option>
-                </select>
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#DDD8CF]">
-                <button
-                  type="button"
-                  onClick={() => setShowAssignModal(false)}
-                  className="px-4 py-2 bg-white border border-[#DDD8CF] text-xs font-semibold rounded-md text-[#0B0C0E]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#0B0C0E] text-white text-xs font-semibold rounded-md"
-                >
-                  Save Assignment
-                </button>
-              </div>
-            </form>
           </div>
         )}
       </div>

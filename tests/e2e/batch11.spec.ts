@@ -127,10 +127,15 @@ test.describe("Batch 11: Geography & Geographic Coverage (CC-GEO-01 through CC-G
   test("Journey E: Service / Vendor Geographic Coverage Assignment & UI-API-07 Notice (CC-GEO-05)", async ({
     page,
   }) => {
+    // 1. Bare /geography/coverage shows no fabricated hardcoded entity
     await page.goto("/geography/coverage");
     await expect(
       page.getByRole("heading", { name: "Service / Vendor Geographic Coverage Assignment" }),
     ).toBeVisible();
+    await expect(page.locator("#geo-coverage-entity")).toHaveValue("");
+
+    // 2. Navigate with real Service context from catalog workflow
+    await page.goto("/geography/coverage?contextType=SERVICE&entityId=srv_aviation_01");
 
     // Verify Selected context
     await expect(page.getByText("Selected context")).toBeVisible();
@@ -145,14 +150,15 @@ test.describe("Batch 11: Geography & Geographic Coverage (CC-GEO-01 through CC-G
     await expect(page.getByText("Active context").first()).toBeVisible();
     await expect(page.getByText("Intended coverage").first()).toBeVisible();
 
-    // Verify matrix rows
+    // Verify matrix rows use real geography and unresolved UI-API-07 state
     await expect(page.getByText("United States").first()).toBeVisible();
     await expect(page.getByText("Beverly Hills").first()).toBeVisible();
-    await expect(page.getByText("Full").first()).toBeVisible();
+    await expect(page.getByText("Unresolved (UI-API-07)").first()).toBeVisible();
 
-    // Switch context to Vendor
+    // Switch context to real Vendor Partner
     await page.getByRole("button", { name: "Vendor Partner" }).click();
-    await expect(page.locator("#geo-coverage-entity")).toHaveValue("ven_01");
+    await page.locator("#geo-coverage-entity").selectOption("vnd_005");
+    await expect(page.locator("#geo-coverage-entity")).toHaveValue("vnd_005");
 
     // Verify UI-API-07 Disabled Save Action & Disclaimer Notice
     const assignBtn = page.getByRole("button", { name: "Assign / remove coverage" });

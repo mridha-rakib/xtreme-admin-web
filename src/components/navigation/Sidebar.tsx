@@ -38,7 +38,8 @@ export function Sidebar() {
             pathname === item.href ||
             (item.href !== "/" && pathname.startsWith(item.href)) ||
             (item.id === "vendors" &&
-              (pathname.startsWith("/vendor/") || pathname.startsWith("/vendors")));
+              (pathname.startsWith("/vendor/") || pathname.startsWith("/vendors"))) ||
+            (item.id === "access" && pathname.startsWith("/settings/notifications"));
           return <NavigationItem key={item.id} item={item} isActive={isActive} />;
         })}
       </nav>
@@ -47,7 +48,7 @@ export function Sidebar() {
       <div className="h-[48px] px-[24px] pb-[16px] flex items-center shrink-0">
         <p className="text-[12px] font-medium tracking-[0.1px] text-white/60">
           {user?.role === "SUPER_ADMIN"
-            ? "Admin"
+            ? "Super Admin"
             : user?.role === "ADMIN"
               ? "Admin"
               : user?.role === "CONCIERGE"

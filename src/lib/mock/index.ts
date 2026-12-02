@@ -72,3 +72,6 @@ export * from "./catalog";
 export * from "./services";
 export * from "./service-custom-fields";
 export * from "./geography";
+export * from "./assignments";
+export * from "./notifications";
+export * from "./operational-users";

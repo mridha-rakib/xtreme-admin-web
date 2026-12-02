@@ -136,7 +136,15 @@ export default function ServiceDetailPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link href={`/geography/coverage?contextType=SERVICE&entityId=${service.id}`}>
+              <Button
+                variant="secondary"
+                className="h-[40px] px-4 text-xs font-semibold border border-[#DDD8CF] rounded-xl hover:bg-[#FAF8F4]"
+              >
+                Geographic Coverage
+              </Button>
+            </Link>
             <Link href={`/catalog/services/${service.id}/custom-fields`}>
               <Button
                 variant="secondary"

@@ -147,3 +147,5 @@ export * from "./service";
 export * from "./custom-field";
 export * from "./geography";
 export * from "./access";
+export * from "./assignment";
+export * from "./notification";

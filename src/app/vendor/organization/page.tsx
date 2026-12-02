@@ -228,10 +228,21 @@ export default function MyVendorOrganizationPage() {
               </div>
 
               {/* Payables */}
-              <div className="flex items-center justify-between py-2">
+              <div className="flex items-center justify-between py-2 border-b border-[#FAF8F4]">
                 <span className="text-[14px] text-[#0B0C0E] font-medium">Payables</span>
                 <Link
                   href="/finance/vendor-payables"
+                  className="text-[13px] font-semibold text-[#164D53] hover:text-[#0B0C0E] transition-colors"
+                >
+                  Open ›
+                </Link>
+              </div>
+
+              {/* Geographic coverage */}
+              <div className="flex items-center justify-between py-2">
+                <span className="text-[14px] text-[#0B0C0E] font-medium">Geographic coverage</span>
+                <Link
+                  href={`/geography/coverage?contextType=VENDOR&entityId=${vendor.id}`}
                   className="text-[13px] font-semibold text-[#164D53] hover:text-[#0B0C0E] transition-colors"
                 >
                   Open ›
